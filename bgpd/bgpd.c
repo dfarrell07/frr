@@ -4394,7 +4394,9 @@ int bgp_delete(struct bgp *bgp)
 		} while (connection != NULL);
 	}
 
-	evpn_owner_cleanup = bm->terminating && bm->bgp_evpn == bgp;
+	/* A hidden instance keeps its EVPN state until bgp_free() */
+	evpn_owner_cleanup = bm->bgp_evpn == bgp &&
+			     (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating);
 
 	if (evpn_owner_cleanup) {
 		/*
@@ -4501,6 +4503,10 @@ int bgp_delete(struct bgp *bgp)
 		 * tables are empty) and then frees the bgpevpn structs.
 		 */
 		bgp_evpn_cleanup(bgp);
+
+		/* Shutdown releases ESs from bgp_evpn_mh_finish() instead */
+		if (!bm->terminating)
+			bgp_evpn_es_instance_del_cleanup(bgp);
 	}
 
 	for (afi = 0; afi < AFI_MAX; ++afi) {
