@@ -1918,7 +1918,6 @@ static void bgp_handle_route_announcements_to_zebra(struct event *e)
 
 		table = bgp_dest_table(dest);
 		assert(table->bgp->zebra_announce_queue_cnt > 0);
-		table->bgp->zebra_announce_queue_cnt--;
 		install = CHECK_FLAG(dest->flags, BGP_NODE_SCHEDULE_FOR_INSTALL);
 		if (table->afi == AFI_L2VPN && table->safi == SAFI_EVPN) {
 			is_evpn = true;
@@ -1976,6 +1975,8 @@ static void bgp_handle_route_announcements_to_zebra(struct event *e)
 					 : "IMET",
 				 dest->za_vpn->vni);
 
+		/* Count the in-flight announcement through the actual send too. */
+		table->bgp->zebra_announce_queue_cnt--;
 		bgp_path_info_unlock(dest->za_bgp_pi);
 		dest->za_bgp_pi = NULL;
 		dest->za_vpn = NULL;
