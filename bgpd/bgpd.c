@@ -4152,6 +4152,7 @@ int bgp_delete(struct bgp *bgp)
 	struct peer_connection *connection;
 	uint32_t b_ann_cnt = 0, b_l2_cnt = 0;
 	uint32_t a_ann_cnt = 0, a_l2_cnt = 0;
+	bool evpn_owner_cleanup;
 
 	assert(bgp);
 
@@ -4343,6 +4344,30 @@ int bgp_delete(struct bgp *bgp)
 		} while (connection != NULL);
 	}
 
+	/*
+	 * EVPN owner teardown below runs on every delete of the EVPN owner,
+	 * not only at daemon termination, except for a hidden instance: this
+	 * branch lacks master's handling of zebra EVPN events for a hidden
+	 * instance (b08e1a213), so a hidden instance keeps its EVPN state
+	 * until bgp_free() as before.
+	 */
+	evpn_owner_cleanup = bm->bgp_evpn == bgp &&
+			     (!IS_BGP_INSTANCE_HIDDEN(bgp) || bm->terminating);
+
+	if (evpn_owner_cleanup) {
+		/*
+		 * Clean ES route tables before peer and route teardown starts.
+		 * This avoids ES-linked local MAC-IP updates from running after
+		 * clear-route/cleanup has already reaped the local paths.
+		 *
+		 * Run for any teardown of the EVPN-owner instance, not just
+		 * daemon termination: deleting the owner via "no router bgp"
+		 * also needs the ES tables purged so paths can be reaped and
+		 * the bgp/peer refcounts can drop to zero.
+		 */
+		bgp_evpn_es_cleanup_routes(bgp);
+	}
+
 	/* Free peers and peer-groups. */
 	for (ALL_LIST_ELEMENTS(bgp->group, node, next, group))
 		peer_group_delete(group);
@@ -4399,16 +4424,40 @@ int bgp_delete(struct bgp *bgp)
 		}
 	}
 
+	if (evpn_owner_cleanup) {
+		/*
+		 * Reap all paths from per-VNI route tables BEFORE the global
+		 * EVPN RIB is finalized by bgp_cleanup_routes() below.
+		 *
+		 * Per-VNI imported BPIs hold extra->vrfleak->parent references
+		 * back into the global EVPN RIB.  bgp_cleanup_routes() calls
+		 * bgp_table_finish() on the per-RD inner tables which forcibly
+		 * zeroes node->lock and frees the dest objects.  If the per-VNI
+		 * paths are reaped after that, bgp_path_info_extra_free()
+		 * tries to bgp_dest_unlock_node() those already-freed dests,
+		 * tripping the "node->lock > 0" assert.
+		 */
+		bgp_evpn_cleanup_per_vni_routes(bgp);
+	}
+
 	bgp_cleanup_routes(bgp);
 
-	if (bm->terminating && bm->bgp_evpn == bgp) {
+	if (evpn_owner_cleanup) {
 		/*
-		 * Clean ES route tables while bgp is still alive,
-		 * then release EVPN VNI bgp_lock references so the
-		 * subsequent bgp_unlock() can drive refcount to
-		 * zero and trigger bgp_free().
+		 * Release EVPN VNI bgp_lock references so the subsequent
+		 * bgp_unlock() can drive refcount to zero and trigger
+		 * bgp_free().
+		 *
+		 * This must run on every teardown of the EVPN-owner instance
+		 * (not only during daemon termination).  Each L2VNI holds a
+		 * bgp_lock on the owner via bgpevpn_link_to_l3vni(); without
+		 * releasing those locks here, "no router bgp" of the EVPN
+		 * owner leaks the instance, its peer_self, and any local
+		 * EVPN paths still held in the per-VNI tables.  The per-VNI
+		 * route tables were already drained above; free_vni_entry()
+		 * here re-runs delete_all_vni_routes() which is a no-op (the
+		 * tables are empty) and then frees the bgpevpn structs.
 		 */
-		bgp_evpn_es_cleanup_routes(bgp);
 		bgp_evpn_cleanup(bgp);
 	}
 
