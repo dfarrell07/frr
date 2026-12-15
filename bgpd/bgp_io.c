@@ -145,16 +145,21 @@ static void bgp_process_writes(struct event *event)
 	frr_with_mutex (&connection->io_mtx) {
 		status = bgp_write(connection);
 		reschedule = (stream_fifo_head(connection->obuf) != NULL);
+		if (CHECK_FLAG(status, BGP_IO_FATAL_ERR)) {
+			reschedule = false;
+			fatal = true;
+		}
+
+		/* Keep the empty-queue check and write cancellation atomic with
+		 * packet enqueueing. Otherwise a producer can enable writes after
+		 * this check, only to have its event canceled below.
+		 */
+		if (!reschedule)
+			event_cancel(&connection->t_write);
 	}
 
 	/* no problem */
 	if (CHECK_FLAG(status, BGP_IO_TRANS_ERR)) {
-	}
-
-	/* problem */
-	if (CHECK_FLAG(status, BGP_IO_FATAL_ERR)) {
-		reschedule = false;
-		fatal = true;
 	}
 
 	/* If suppress fib pending is enabled, route is advertised to peers when
@@ -163,8 +168,6 @@ static void bgp_process_writes(struct event *event)
 	 * sent in the update message
 	 */
 	if (!reschedule) {
-		event_cancel(&connection->t_write);
-
 		if (!fatal)
 			BGP_UPDATE_GROUP_TIMER_ON(&connection->t_generate_updgrp_packets,
 						  bgp_generate_updgrp_packets);
