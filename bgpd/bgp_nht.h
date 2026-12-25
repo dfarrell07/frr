@@ -90,6 +90,13 @@ extern void bgp_nht_ifp_down(struct interface *ifp);
 
 extern void bgp_nht_interface_events(struct peer *peer);
 
+/*
+ * True if a path uses a next hop that was registered but never evaluated:
+ * zebra has not answered yet or, for a link-local one, the event that looks
+ * at the interface has not run yet.
+ */
+extern bool bgp_nht_reply_pending(void);
+
 /* called when a path becomes valid or invalid, because of nexthop tracking */
 DECLARE_HOOK(bgp_nht_path_update, (struct bgp *bgp, struct bgp_path_info *pi, bool valid),
 	     (bgp, pi, valid));

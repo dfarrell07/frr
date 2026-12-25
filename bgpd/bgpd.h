@@ -454,6 +454,8 @@ struct graceful_restart_info {
 	uint32_t gr_route_fib_install_pending_cnt;
 	/* Best route select */
 	struct event *t_route_select;
+	/* Times selection was put off for next hops not evaluated yet */
+	uint32_t nht_wait_cnt;
 	/* AFI, SAFI enabled */
 	bool af_enabled;
 	/* Route update completed */

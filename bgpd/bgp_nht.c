@@ -1093,6 +1093,33 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 	}
 }
 
+bool bgp_nht_reply_pending(void)
+{
+	struct listnode *node;
+	struct bgp *bgp;
+	struct bgp_nexthop_cache *bnc;
+
+	/* No reply is coming while zebra is away */
+	if (!bgp_zclient || bgp_zclient->sock < 0)
+		return false;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		/* Next hops of a view are never sent to zebra */
+		if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
+			continue;
+
+		for (afi_t afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc) {
+				if (CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED) &&
+				    !bnc->last_update && !LIST_EMPTY(&bnc->paths))
+					return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 /*
  * Cleanup nexthop registration and status information for BGP nexthops
  * pertaining to this VRF. This is invoked upon VRF deletion.

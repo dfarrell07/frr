@@ -5084,6 +5084,22 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 		event_cancel(&bgp->gr_info[afi][safi].t_route_select);
 	}
 
+	/*
+	 * A path looks unreachable until its next hop has been evaluated.
+	 * Selecting now would skip it, and UPDATE_COMPLETE would make zebra
+	 * delete the route it still forwards on. Try again shortly, for no
+	 * longer than the selection deferral time.
+	 */
+	if (bgp->gr_info[afi][safi].nht_wait_cnt < bgp->select_defer_time &&
+	    bgp_nht_reply_pending()) {
+		if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+			zlog_debug("%s: Deferred path selection for %s waits for next hops",
+				   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
+		bgp->gr_info[afi][safi].nht_wait_cnt++;
+		bgp_gr_start_route_select_timer(bgp, afi, safi);
+		return;
+	}
+
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 		zlog_debug("%s: Started doing BGP deferred path selection for %s",
 			   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
