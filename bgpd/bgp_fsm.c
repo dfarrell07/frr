@@ -2082,16 +2082,16 @@ static bool gr_path_select_deferral_applicable(struct bgp *bgp)
 {
 	afi_t afi;
 	safi_t safi;
+	bool starting = event_is_scheduled(bgp->t_startup) || bgp_in_graceful_restart();
 
-	/* True if BGP has (re)started gracefully (based on start
-	 * settings and GR is not complete and path selection
-	 * deferral not yet done for this instance
+	/* True if path selection deferral is not yet done for this
+	 * instance, and BGP is still (re)starting gracefully (based on
+	 * start settings and GR is not complete) or a deferral timer
+	 * outlived the startup timer.
 	 */
-	if (!event_is_scheduled(bgp->t_startup) && !bgp_in_graceful_restart())
-		return false;
-
 	FOREACH_AFI_SAFI_GR (afi, safi) {
-		if (!BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi))
+		if (!BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi) &&
+		    (starting || BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi)))
 			return true;
 	}
 
