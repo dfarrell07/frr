@@ -226,6 +226,10 @@ static struct vrf_irt_node *lookup_vrf_import_rt(struct ecommunity_val *rt)
 		return NULL;
 	}
 
+	/* Already freed if the instance was deleted but is kept hidden */
+	if (!bgp_evpn->vrf_import_rt_hash)
+		return NULL;
+
 	memset(&tmp, 0, sizeof(tmp));
 	memcpy(&tmp.rt, rt, ECOMMUNITY_SIZE);
 	irt = hash_lookup(bgp_evpn->vrf_import_rt_hash, &tmp);
@@ -312,6 +316,10 @@ static struct irt_node *lookup_import_rt(struct bgp *bgp,
 {
 	struct irt_node *irt;
 	struct irt_node tmp;
+
+	/* Already freed if the instance was deleted but is kept hidden */
+	if (!bgp->import_rt_hash)
+		return NULL;
 
 	memset(&tmp, 0, sizeof(tmp));
 	memcpy(&tmp.rt, rt, ECOMMUNITY_SIZE);
