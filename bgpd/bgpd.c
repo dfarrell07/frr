@@ -5298,6 +5298,12 @@ int bgp_delete(struct bgp *bgp)
 		event_cancel(&gr_info->t_route_select);
 	}
 
+	/* No timer completes this instance any more, stop waiting for it */
+	if (bgp->gr_route_sync_pending) {
+		bgp->gr_route_sync_pending = false;
+		bgp_update_gr_completion();
+	}
+
 	/* Delete route flap dampening configuration */
 	FOREACH_AFI_SAFI (afi, safi) {
 		bgp_damp_disable(bgp, afi, safi);
