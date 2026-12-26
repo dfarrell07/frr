@@ -2203,8 +2203,9 @@ static void evpn_configure_import_rt(struct bgp *bgp, struct bgpevpn *vpn,
 	/* Cleanup the RT to VNI mapping and get rid of existing import RT. */
 	bgp_evpn_unmap_vni_from_its_rts(bgp, vpn);
 
-	/* If the auto route-target is in use we must remove it */
-	evpn_import_rt_delete_auto(bgp, vpn);
+	/* The auto route-target is only in use until one is configured */
+	if (!is_import_rt_configured(vpn))
+		evpn_import_rt_delete_auto(bgp, vpn);
 
 	/* Add new RT and rebuild the RT to VNI mapping */
 	listnode_add_sort(vpn->import_rtl, ecomadd);
@@ -2283,8 +2284,9 @@ static void evpn_unconfigure_import_rt(struct bgp *bgp, struct bgpevpn *vpn,
 static void evpn_configure_export_rt(struct bgp *bgp, struct bgpevpn *vpn,
 				     struct ecommunity *ecomadd)
 {
-	/* If the auto route-target is in use we must remove it */
-	evpn_export_rt_delete_auto(bgp, vpn);
+	/* The auto route-target is only in use until one is configured */
+	if (!is_export_rt_configured(vpn))
+		evpn_export_rt_delete_auto(bgp, vpn);
 
 	listnode_add_sort(vpn->export_rtl, ecomadd);
 	SET_FLAG(vpn->flags, VNI_FLAG_EXPRT_CFGD);
