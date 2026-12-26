@@ -4959,7 +4959,7 @@ static void bgp_gr_start_tier2_timer_if_required(struct bgp *bgp, afi_t afi, saf
 /*
  * Starts GR route select timer to process remaining routes
  */
-static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, safi_t safi)
+void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, safi_t safi, long delay)
 {
 	struct afi_safi_info *thread_info;
 
@@ -4973,8 +4973,8 @@ static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, s
 	 * If there are more routes to be processed, start the
 	 * selection timer
 	 */
-	event_add_timer(bm->master, bgp_route_select_timer_expire, thread_info,
-			BGP_ROUTE_SELECT_DELAY, &bgp->gr_info[afi][safi].t_route_select);
+	event_add_timer(bm->master, bgp_route_select_timer_expire, thread_info, delay,
+			&bgp->gr_info[afi][safi].t_route_select);
 }
 
 /*
@@ -5052,7 +5052,8 @@ static inline void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 			 * BGP_MAX_BEST_ROUTE_SELECT, then we need to
 			 * delay the deferred BP for a sec
 			 */
-			bgp_gr_start_route_select_timer(bgp_vrf, tmp_afi, tmp_safi);
+			bgp_gr_start_route_select_timer(bgp_vrf, tmp_afi, tmp_safi,
+							BGP_ROUTE_SELECT_DELAY);
 		}
 	}
 }
@@ -5062,7 +5063,7 @@ static inline void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
  *
  * NOTE: Few important places where bgp_do_deferred_path_selection() is
  * invoked are as below
- *  1) For default VRF when EORs are received.
+ *  1) When EORs are received, once the next hops are known.
  *  2) Start of deferral time when config read is done and peers are not in
  *     admin down in peer_unshut_after_cfg()
  *  3) Via bgp_gr_start_route_select_timer() in 2 cases
@@ -5210,7 +5211,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 		/*
 		 * Check if there are more routes to be processed
 		 */
-		bgp_gr_start_route_select_timer(bgp, afi, safi);
+		bgp_gr_start_route_select_timer(bgp, afi, safi, BGP_ROUTE_SELECT_DELAY);
 	}
 }
 

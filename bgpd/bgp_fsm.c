@@ -1762,6 +1762,16 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
 				   bgp->gr_info[afi][safi].gr_deferred);
 		/*
+		 * No path is selected before its next hop is evaluated.
+		 * bgp_nexthop_update() calls again when zebra has answered,
+		 * unless the deferral timer expires first.
+		 */
+		gr_info->wait_nht = bgp->nht_last_sent.family != AF_UNSPEC &&
+				    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi);
+		if (gr_info->wait_nht)
+			return;
+
+		/*
 		 * Turn off t_select_deferral if wfi feature is not enabled or
 		 * if there are no routes for deferred calculation or if
 		 * the incoming safi does not support wfi feature.
@@ -1834,7 +1844,9 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 		frrtrace(4, frr_bgp, gr_start_deferred_path_selection, bgp->name_pretty, afi, safi,
 			 gr_info->gr_deferred);
 
-		bgp_do_deferred_path_selection(bgp, afi, safi);
+		/* Even a delay of 0 lets pending interface events run first */
+		if (!gr_info->t_route_select)
+			bgp_gr_start_route_select_timer(bgp, afi, safi, 0);
 	}
 }
 

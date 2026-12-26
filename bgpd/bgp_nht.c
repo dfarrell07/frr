@@ -1056,6 +1056,18 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 			   &nhr->prefix, nhr->srte_color,
 			   bgp->name_pretty);
 
+	/* Zebra answers in order, so all next hops are known now */
+	if (prefix_same(match, &bgp->nht_last_sent)) {
+		afi_t gr_afi;
+		safi_t gr_safi;
+
+		bgp->nht_last_sent.family = AF_UNSPEC;
+		FOREACH_AFI_SAFI_GR (gr_afi, gr_safi)
+			if (bgp->gr_info[gr_afi][gr_safi].wait_nht &&
+			    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, gr_afi, gr_safi))
+				bgp_gr_check_path_select(bgp, gr_afi, gr_safi);
+	}
+
 	/*
 	 * HACK: if any BGP route is dependant on an SR-policy that doesn't
 	 * exist, zebra will never send NH updates relative to that policy. In
@@ -1318,9 +1330,10 @@ static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
 		return;
 	}
 
-	if (command == ZEBRA_NEXTHOP_REGISTER)
+	if (command == ZEBRA_NEXTHOP_REGISTER) {
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-	else if (command == ZEBRA_NEXTHOP_UNREGISTER)
+		prefix_copy(&bnc->bgp->nht_last_sent, &bnc->prefix);
+	} else if (command == ZEBRA_NEXTHOP_UNREGISTER)
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	return;
 }
