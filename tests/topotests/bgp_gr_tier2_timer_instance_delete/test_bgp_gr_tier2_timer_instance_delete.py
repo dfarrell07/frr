@@ -27,7 +27,9 @@ while the timer is running, in two ways:
 - it removes the instance from the configuration. bgpd must not have the
   timer anymore: "show event timers" must not have a timer that calls
   bgp_graceful_deferral_timer_expire(). Without the fix the timer is still
-  there, and bgpd crashes in that function when it expires.
+  there, and bgpd crashes in that function when it expires. The graceful
+  restart must be complete, else bgpd holds back the UPDATEs of the other
+  instances for good.
 """
 
 import json
@@ -67,6 +69,7 @@ def setup_module(mod):
     for rname, router in tgen.routers().items():
         router.load_frr_config(os.path.join(CWD, "{}/frr.conf".format(rname)))
 
+    tgen.gears["r1"].net.daemons_options["bgpd"] = "-K"
     tgen.start_router()
 
 
@@ -168,6 +171,9 @@ def test_instance_deleted():
     )
 
     assert r1.net.pid_exists(pid), "bgpd is not running anymore"
+
+    output = json.loads(r1.vtysh_cmd("show bgp router json"))
+    assert output["grComplete"], "bgpd still waits for the deleted instance"
 
 
 def test_memory_leak():
