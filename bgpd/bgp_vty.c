@@ -23705,9 +23705,15 @@ static void bgp_config_finish(struct event *t)
 {
 	struct listnode *node;
 	struct bgp *bgp;
+	struct bgp *bgp_evpn = bgp_get_evpn();
+
+	/* EVPN first: the VRFs wait for it unless its route sync is complete */
+	if (bgp_evpn)
+		hook_call(bgp_config_end, bgp_evpn);
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
-		hook_call(bgp_config_end, bgp);
+		if (bgp != bgp_evpn)
+			hook_call(bgp_config_end, bgp);
 }
 
 static void bgp_config_end_timeout(struct event *t)
