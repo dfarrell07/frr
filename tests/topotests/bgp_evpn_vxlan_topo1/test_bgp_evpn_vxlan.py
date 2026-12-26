@@ -422,6 +422,36 @@ def test_ip_pe2_learn():
     # tgen.mininet_cli()
 
 
+def test_mac_withdraw_on_port_delete():
+    "A MAC must go with its bridge port, even if zebra is busy at the time"
+
+    tgen = get_topogen()
+    # Don't run this test if we have any failure.
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    pe1 = tgen.gears["PE1"]
+    pe2 = tgen.gears["PE2"]
+    mac = "00:00:00:00:aa:11"
+
+    def pe2_has_mac():
+        macs = pe2.vtysh_cmd("show evpn mac vni 101 json", isjson=True)["macs"]
+        return mac in macs
+
+    pe1.run("ip link add port1 type veth peer name port1-peer")
+    pe1.run("ip link set port1 master br101 up")
+    pe1.run("bridge fdb add {} dev port1 master static".format(mac))
+    _, result = topotest.run_and_expect(pe2_has_mac, True, count=30, wait=1)
+    assert result, "PE2 did not learn the MAC"
+
+    pe1.cmd_raises(
+        "python3 {}/hold_main_thread.py $(cat /var/run/frr/zebra.pid) "
+        "'ip link del port1'".format(CWD)
+    )
+    _, result = topotest.run_and_expect(pe2_has_mac, False, count=30, wait=1)
+    assert not result, "PE2 still has the MAC of the deleted port"
+
+
 def test_memory_leak():
     "Run the memory leak test and report results."
     tgen = get_topogen()

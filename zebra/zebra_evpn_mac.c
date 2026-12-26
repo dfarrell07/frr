@@ -111,6 +111,22 @@ static void zebra_evpn_mac_ifp_unlink(struct zebra_mac *zmac)
 	zmac->ifp = NULL;
 }
 
+/* Delete the local MACs of a port that is gone. The kernel's notifications for
+ * them come from another socket than the link event and may be too late.
+ */
+void zebra_evpn_mac_ifp_flush(struct interface *ifp)
+{
+	struct zebra_if *zif = ifp->info;
+	struct listnode *node, *nnode;
+	struct zebra_mac *zmac;
+
+	if (!zif->mac_list)
+		return;
+
+	for (ALL_LIST_ELEMENTS(zif->mac_list, node, nnode, zmac))
+		zebra_evpn_del_local_mac(zmac->zevpn, zmac, false);
+}
+
 /* Free up the mac_list if any as a part of the interface del/cleanup */
 void zebra_evpn_mac_ifp_del(struct interface *ifp)
 {
