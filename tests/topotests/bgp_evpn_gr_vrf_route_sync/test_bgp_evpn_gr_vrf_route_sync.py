@@ -73,6 +73,7 @@ def build_topo(tgen):
     tgen.add_host("host1", f"{HOST1_V4}/24", "via 203.0.113.1")
     tgen.add_link(tgen.gears["r1"], tgen.gears["r2"], "r1-eth0", "r2-eth0")
     tgen.add_link(tgen.gears["r1"], tgen.gears["host1"], "r1-eth1", "host1-eth0")
+    tgen.add_link(tgen.gears["r1"], tgen.gears["r2"], "r1-eth2", "r2-eth1")
 
 
 def _add_vxlan_bridge(node, vni, vtep):
@@ -113,6 +114,8 @@ def setup_module(mod):
     r1.cmd_raises("ip link set dev r1-eth1 master br100")
     r1.cmd_raises("ip link set dev r1-eth1 up")
 
+    tgen.net["r2"].cmd_raises("ip link set dev r2-eth1 master vrf-blue")
+
     for rname, router in tgen.routers().items():
         router.load_frr_config(os.path.join(CWD, f"{rname}/frr.conf"))
 
@@ -124,8 +127,8 @@ def teardown_module(mod):
     tgen.stop_topology()
 
 
-def _evpn_established(router, neighbor):
-    output = json.loads(router.vtysh_cmd("show bgp l2vpn evpn summary json"))
+def _established(router, family, neighbor):
+    output = json.loads(router.vtysh_cmd(f"show bgp {family} summary json"))
     peer = output.get("peers", {}).get(neighbor, {})
     return peer.get("state") == "Established"
 
@@ -233,7 +236,7 @@ def test_evpn_session_and_routes():
 
     r2 = tgen.gears["r2"]
 
-    test_func = functools.partial(_evpn_established, r2, "192.0.2.1")
+    test_func = functools.partial(_established, r2, "l2vpn evpn", "192.0.2.1")
     result, _ = topotest.run_and_expect(test_func, True, count=60, wait=1)
     assert result, "r2: EVPN session with r1 not established"
 
@@ -241,7 +244,10 @@ def test_evpn_session_and_routes():
     logger.info("r2 imported host1 type-2 routes into vrf-blue")
 
 
-def test_vrf_routes_kept_over_graceful_restart():
+# The second run gives vrf-blue a peer without graceful restart, so that the VRF
+# is done with its own peers before EVPN completes.
+@pytest.mark.parametrize("vrf_peer", [False, True])
+def test_vrf_routes_kept_over_graceful_restart(vrf_peer):
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -260,7 +266,7 @@ def test_vrf_routes_kept_over_graceful_restart():
          no bgp shutdown
         """)
     time.sleep(R1_RESTART_TIME + 1)
-    test_func = functools.partial(_evpn_established, r2, "192.0.2.1")
+    test_func = functools.partial(_established, r2, "l2vpn evpn", "192.0.2.1")
     result, _ = topotest.run_and_expect(test_func, True, count=60, wait=1)
     assert result, "r2: EVPN session with r1 not re-established"
 
@@ -288,7 +294,14 @@ def test_vrf_routes_kept_over_graceful_restart():
         start_router_daemons(tgen, "r2", ["bgpd"])
     finally:
         r2.net.daemons_options.update(saved_opts)
-    r2.cmd(f"vtysh -f {os.path.join(CWD, 'r2/frr.conf')}")
+    config = os.path.join(r2.logdir, r2.name, "restart.conf")
+    r2.cmd(f"cp {os.path.join(CWD, 'r2/frr.conf')} {config}")
+    if vrf_peer:
+        r2.cmd(
+            "printf 'router bgp 65002 vrf vrf-blue\n"
+            f" neighbor 10.0.0.1 remote-as 65001\n' >> {config}"
+        )
+    r2.cmd(f"vtysh -f {config}")
 
     def _vrf_pending_sent():
         events = _route_sync_events(r2, offset)
@@ -296,6 +309,12 @@ def test_vrf_routes_kept_over_graceful_restart():
 
     result, _ = topotest.run_and_expect(_vrf_pending_sent, True, count=60, wait=1)
     assert result, "r2: vrf-blue did not send UPDATE_PENDING after restart"
+    if vrf_peer:
+        test_func = functools.partial(
+            _established, r2, "vrf vrf-blue ipv4 unicast", "10.0.0.1"
+        )
+        result, _ = topotest.run_and_expect(test_func, True, count=60, wait=1)
+        assert result, "r2: vrf-blue session with r1 not established"
     time.sleep(EVPN_HOLD_TIME)
 
     r1.vtysh_cmd("""
@@ -304,7 +323,7 @@ def test_vrf_routes_kept_over_graceful_restart():
          no neighbor 192.0.2.2 shutdown
         """)
 
-    test_func = functools.partial(_evpn_established, r2, "192.0.2.1")
+    test_func = functools.partial(_established, r2, "l2vpn evpn", "192.0.2.1")
     result, _ = topotest.run_and_expect(test_func, True, count=120, wait=1)
     assert result, "r2: EVPN session with r1 not re-established after restart"
 
