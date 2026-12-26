@@ -3518,6 +3518,9 @@ static void bgp_zebra_disconnected(struct zclient *zclient)
 	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		/* zebra will not answer what it was asked before */
+		bgp_nht_stop_gr_wait(bgp);
+
 		/* zebra has lost the SIDs of BGP */
 		vpn_leak_zebra_vrf_sids_forget(bgp);
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT)

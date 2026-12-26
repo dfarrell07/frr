@@ -454,6 +454,8 @@ struct graceful_restart_info {
 	uint32_t gr_route_fib_install_pending_cnt;
 	/* Best route select */
 	struct event *t_route_select;
+	/* All EORs are here, but zebra has not answered about all next hops */
+	bool wait_nht;
 	/* AFI, SAFI enabled */
 	bool af_enabled;
 	/* Route update completed */
@@ -871,6 +873,8 @@ struct bgp {
 	struct bgp_nexthop_cache_head nexthop_cache_table[AFI_MAX];
 	/* Nexthops of nexthop_cache_table resolved by a BGP route */
 	struct bgp_nexthop_resolved_head nexthop_cache_resolved;
+	/* Next hop zebra was asked about last, AF_UNSPEC once it has answered */
+	struct prefix nht_last_sent;
 
 	/* Tree for import-check */
 	struct bgp_nexthop_cache_head import_check_table[AFI_MAX];

@@ -1056,6 +1056,10 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 			   &nhr->prefix, nhr->srte_color,
 			   bgp->name_pretty);
 
+	/* Zebra answers in order, so all next hops are known now */
+	if (prefix_same(match, &bgp->nht_last_sent))
+		bgp_nht_stop_gr_wait(bgp);
+
 	/*
 	 * HACK: if any BGP route is dependant on an SR-policy that doesn't
 	 * exist, zebra will never send NH updates relative to that policy. In
@@ -1264,6 +1268,35 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 	return true;
 }
 
+/* No answer about next hops is due any more */
+void bgp_nht_stop_gr_wait(struct bgp *bgp)
+{
+	afi_t afi;
+	safi_t safi;
+
+	bgp->nht_last_sent.family = AF_UNSPEC;
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		if (bgp->gr_info[afi][safi].wait_nht &&
+		    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
+			bgp_gr_check_path_select(bgp, afi, safi);
+}
+
+/*
+ * One answer from zebra updates the entries of a prefix in both caches, so
+ * asking again for that prefix adds nothing to wait for.
+ */
+static bool bgp_nht_prefix_registered(struct bgp *bgp, const struct prefix *p)
+{
+	afi_t afi = family2afi(p->family);
+	struct bgp_nexthop_cache *nhc, *import;
+
+	nhc = bnc_find(&bgp->nexthop_cache_table[afi], (struct prefix *)p, 0, 0);
+	import = bnc_find(&bgp->import_check_table[afi], (struct prefix *)p, 0, 0);
+
+	return (nhc && CHECK_FLAG(nhc->flags, BGP_NEXTHOP_REGISTERED)) ||
+	       (import && CHECK_FLAG(import->flags, BGP_NEXTHOP_REGISTERED));
+}
+
 /**
  * sendmsg_zebra_rnh -- Format and send a nexthop register/Unregister
  *   command to Zebra.
@@ -1318,9 +1351,15 @@ static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
 		return;
 	}
 
-	if (command == ZEBRA_NEXTHOP_REGISTER)
+	if (command == ZEBRA_NEXTHOP_REGISTER) {
+		/*
+		 * Wait for next hops zebra has not answered yet: for one registered
+		 * again, an older update can be queued ahead of the newer answers.
+		 */
+		if (!bnc->last_update && !bgp_nht_prefix_registered(bnc->bgp, &bnc->prefix))
+			prefix_copy(&bnc->bgp->nht_last_sent, &bnc->prefix);
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-	else if (command == ZEBRA_NEXTHOP_UNREGISTER)
+	} else if (command == ZEBRA_NEXTHOP_UNREGISTER)
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	return;
 }

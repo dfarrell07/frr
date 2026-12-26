@@ -69,6 +69,7 @@ extern void path_nh_map(struct bgp_path_info *path,
  * any nexthops we may have sitting around
  */
 extern void bgp_nht_register_nexthops(struct bgp *bgp);
+extern void bgp_nht_stop_gr_wait(struct bgp *bgp);
 
 /*
  * When we have the the PEER_FLAG_CAPABILITY_ENHE flag

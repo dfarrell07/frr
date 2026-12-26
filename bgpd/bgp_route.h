@@ -1063,6 +1063,7 @@ extern int bgp_show_table_rd(struct vty *vty, struct bgp *bgp, afi_t afi, safi_t
 			     enum bgp_show_type type, void *output_arg,
 			     uint16_t show_flags);
 extern void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi);
+extern void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, safi_t safi, long delay);
 extern void bgp_dest_increment_gr_fib_install_pending_count(struct bgp_dest *dest);
 extern void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *dest);
 extern void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi);
