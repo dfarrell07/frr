@@ -4726,8 +4726,6 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	return;
 }
 
-static void bgp_gr_evpn_complete_waiting_vrfs(void);
-
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bool route_sync_pending = false;
@@ -4983,7 +4981,7 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
  * the tenant VRFs waiting on it that has no deferred routes left. AFI/SAFIs
  * with deferred routes complete once their own path selection is done.
  */
-static void bgp_gr_evpn_complete_waiting_vrfs(void)
+void bgp_gr_evpn_complete_waiting_vrfs(void)
 {
 	struct listnode *node, *nnode;
 	struct bgp *bgp_vrf;

@@ -4337,6 +4337,10 @@ void bgp_set_evpn(struct bgp *bgp)
 	/* Increase the reference count on this new VRF */
 	if (bm->bgp_evpn)
 		bgp_lock(bm->bgp_evpn);
+
+	/* The old instance does not release the VRFs waiting for it any more */
+	if (!bm->terminating)
+		bgp_gr_evpn_complete_waiting_vrfs();
 }
 
 /* Returns the BGP instance where EVPN is enabled, if any */
