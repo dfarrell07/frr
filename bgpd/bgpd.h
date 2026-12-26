@@ -828,8 +828,8 @@ struct bgp {
 	bool gr_route_sync_pending;
 
 	/*
-	 * Peerless tenant VRF whose route sync completes only after the
-	 * EVPN instance finishes its deferred path selection.
+	 * Tenant VRF whose route sync completes only after the EVPN
+	 * instance finishes its deferred path selection.
 	 */
 	bool gr_wait_for_evpn;
 	/* An early route sync completion was blocked while waiting */

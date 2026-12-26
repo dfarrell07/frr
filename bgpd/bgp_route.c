@@ -4729,8 +4729,10 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bool route_sync_pending = false;
+	/* Only IPv4 and IPv6 routes are imported from EVPN */
+	bool wait_for_evpn = bgp->gr_wait_for_evpn && afi != AFI_L2VPN;
 
-	if (bgp->gr_wait_for_evpn) {
+	if (wait_for_evpn) {
 		/* Reached for every route withdraw, report only the first */
 		if (!bgp->gr_wait_for_evpn_blocked) {
 			bgp->gr_wait_for_evpn_blocked = true;
@@ -4739,7 +4741,6 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 				zlog_debug("%s: Route sync for %s held until EVPN deferred path selection completes",
 					   bgp->name_pretty, get_afi_safi_str(afi, safi, false));
 		}
-		return;
 	}
 
 	bgp_send_delayed_eor(bgp);
@@ -4751,7 +4752,8 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 	bgp_gr_start_tier2_timer_if_required(bgp, afi, safi);
 
 	/* Send route processing complete message to RIB */
-	if (!bgp->gr_info[afi][safi].route_sync_tier2 && BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi)) {
+	if (!wait_for_evpn && !bgp->gr_info[afi][safi].route_sync_tier2 &&
+	    BGP_GR_SELECT_DEFER_DONE(bgp, afi, safi)) {
 		bgp_zebra_update(bgp, afi, safi, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
 		bgp->gr_info[afi][safi].route_sync_tier2 = true;
 
@@ -4979,7 +4981,8 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 /*
  * The EVPN instance has completed route sync. Complete every AFI/SAFI of
  * the tenant VRFs waiting on it that has no deferred routes left. AFI/SAFIs
- * with deferred routes complete once their own path selection is done.
+ * with deferred routes, or still waiting for the VRF's own peers, complete
+ * once their own path selection is done.
  */
 void bgp_gr_evpn_complete_waiting_vrfs(void)
 {
@@ -4999,7 +5002,8 @@ void bgp_gr_evpn_complete_waiting_vrfs(void)
 				safi_t safi = bgp_gr_vrf_safis[si];
 				struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][safi];
 
-				if (!gr_info->af_enabled)
+				if (!gr_info->af_enabled ||
+				    !BGP_GR_SELECT_DEFER_DONE(bgp_vrf, afi, safi))
 					continue;
 
 				if (gr_info->route_sync_tier2) {
