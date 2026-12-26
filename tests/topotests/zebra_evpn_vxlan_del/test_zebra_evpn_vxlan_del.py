@@ -14,6 +14,9 @@ to a VxLAN interface deleted while EVPN is disabled.
 The L2-VNI entry is created by removing the vrf-vni mapping of an L3-VNI
 after bgpd has stopped (EVPN disabled). It must be freed when its VxLAN
 interface is deleted, and must not be found when EVPN is enabled again.
+
+Also check that an access VLAN drops the L2-VNI of a VxLAN interface that
+leaves the bridge: a pointer kept there outlives the L2-VNI entry.
 """
 
 import os
@@ -109,6 +112,45 @@ def test_evpn_enabled():
     r1 = tgen.gears["r1"]
     result = check_evpn(r1, {"numL2Vnis": 0, "numL3Vnis": 1})
     assert result is True, result
+
+
+@retry(retry_timeout=30)
+def check_access_vlan(router, expected):
+    output = json.loads(router.vtysh_cmd("show evpn access-vlan br10 10 json"))
+    if output.get("vni") != expected:
+        return "L2-VNI of VLAN 10 is not {}: {}".format(expected, output)
+    return True
+
+
+def test_vxlan_leaves_bridge():
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    add = "ip link add vxlan10 type vxlan id 10 dstport 4789 local 10.0.0.1 && ip link set vxlan10 up"
+    join = "ip link set vxlan10 master br10 && bridge vlan add dev vxlan10 vid 10 pvid untagged"
+    leave = "ip link set vxlan10 nomaster"
+
+    r1.cmd_raises("ip link add br10 type bridge vlan_filtering 1 vlan_default_pvid 0")
+    r1.cmd_raises("ip link set br10 up")
+    r1.cmd_raises("ip link add vlan10 link br10 up type vlan id 10")
+
+    # Leave the bridge, join it again, then recreate the interface
+    for cmd, vni in (
+        (add + " && " + join, 10),
+        (leave, None),
+        (join, 10),
+        (leave, None),
+        ("ip link del vxlan10 && " + add + " && " + join, 10),
+        ("ip link del vxlan10", None),
+    ):
+        r1.cmd_raises(cmd)
+        result = check_access_vlan(r1, vni)
+        assert result is True, "{}: {}".format(cmd, result)
+
+    r1.cmd_raises("ip link del br10")
+    assert not tgen.routers_have_failure(), tgen.errors
 
 
 def test_evpn_disabled_vxlan_del():
