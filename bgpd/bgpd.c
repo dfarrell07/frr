@@ -10490,19 +10490,21 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 	 * and if there are no BGP peers configured/all peers are admin down,
 	 * then send the UPDATE_PENDING and UPDATE_COMPLETE to zebra.
 	 */
-	if (all_peers_are_admin_down) {
-		struct bgp *bgp_evpn = bgp_get_evpn();
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	/*
+	 * Routes may still be imported into this VRF from the EVPN
+	 * instance, so its route sync cannot be complete before the
+	 * EVPN deferred path selection is.
+	 */
+	bool wait_for_evpn = bgp_evpn && bgp_evpn != bgp &&
+			     bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled &&
+			     !bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2;
 
+	if (all_peers_are_admin_down) {
 		/* Send GR capability to zebra for this VRF */
 		bgp_zebra_send_capabilities(bgp, false);
 
-		/*
-		 * Routes may still be imported into this VRF from the EVPN
-		 * instance, so its route sync cannot be complete before the
-		 * EVPN deferred path selection is.
-		 */
-		if (bgp_evpn && bgp_evpn != bgp &&
-		    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp_evpn, AFI_L2VPN, SAFI_EVPN)) {
+		if (wait_for_evpn) {
 			bgp_gr_vrf_wait_for_evpn(bgp);
 			return 0;
 		}
@@ -10511,7 +10513,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 			frrtrace(3, frr_bgp, gr_vrf_wait_for_evpn, bgp->name_pretty, bgp->vrf_id,
 				 false);
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-				zlog_debug("GR %s: %s does not wait for EVPN, L2VPN EVPN select deferral is not running in %s",
+				zlog_debug("GR %s: %s does not wait for EVPN, L2VPN EVPN route sync is not pending in %s",
 					   __func__, bgp->name_pretty, bgp_evpn->name_pretty);
 		}
 
@@ -10530,6 +10532,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 	} else {
 		/* start select-deferral-timer for all GR supported afi safi */
 		bgp_gr_start_all_deferral_timers(bgp);
+		bgp->gr_wait_for_evpn = wait_for_evpn;
 	}
 
 	return 0;
