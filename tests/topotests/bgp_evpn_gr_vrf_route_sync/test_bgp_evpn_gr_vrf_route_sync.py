@@ -247,7 +247,7 @@ def test_evpn_session_and_routes():
 # The second run gives vrf-blue a peer without graceful restart, so that the VRF
 # is done with its own peers before EVPN completes.
 @pytest.mark.parametrize("vrf_peer", [False, True])
-def test_vrf_routes_kept_over_graceful_restart(vrf_peer):
+def test_vrf_routes_kept_over_graceful_restart(vrf_peer, request):
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -272,6 +272,9 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer):
 
     _wait_for_host1_routes(tgen, r2)
     monitor_pid = r2.cmd(f"ip -o monitor route > {monitor_file} 2>&1 & echo $!").strip()
+
+    # Both runs write the same file: stop the monitor even if this one fails.
+    request.addfinalizer(lambda: r2.cmd(f"kill {monitor_pid}"))
 
     kill_router_daemons(tgen, "r2", daemons, save_config=False)
     offset = os.path.getsize(_zebra_log(r2))
