@@ -10492,11 +10492,15 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 	 */
 	struct bgp *bgp_evpn = bgp_get_evpn();
 	/*
-	 * Routes may still be imported into this VRF from the EVPN
-	 * instance, so its route sync cannot be complete before the
-	 * EVPN deferred path selection is.
+	 * The default instance owns EVPN even without EVPN configuration,
+	 * and GR starts timers for every supported family. Check for VNI
+	 * advertisement, not bgp->l3vni, which zebra may report later.
+	 * A VRF can also import re-originated type-5 routes without a VNI.
 	 */
 	bool wait_for_evpn = bgp_evpn && bgp_evpn != bgp &&
+			     (EVPN_ENABLED(bgp_evpn) ||
+			      bgp_evpn_reoriginate_evpn_active(bgp, AFI_IP) ||
+			      bgp_evpn_reoriginate_evpn_active(bgp, AFI_IP6)) &&
 			     bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].af_enabled &&
 			     !bgp_evpn->gr_info[AFI_L2VPN][SAFI_EVPN].route_sync_tier2;
 
@@ -10513,7 +10517,7 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 			frrtrace(3, frr_bgp, gr_vrf_wait_for_evpn, bgp->name_pretty, bgp->vrf_id,
 				 false);
 			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-				zlog_debug("GR %s: %s does not wait for EVPN, L2VPN EVPN route sync is not pending in %s",
+				zlog_debug("GR %s: %s does not wait for EVPN route sync in %s",
 					   __func__, bgp->name_pretty, bgp_evpn->name_pretty);
 		}
 

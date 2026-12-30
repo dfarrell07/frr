@@ -2732,17 +2732,14 @@ void bgp_zebra_instance_register(struct bgp *bgp)
  */
 void bgp_zebra_instance_deregister(struct bgp *bgp)
 {
+	bgp_gr_vrf_cancel_route_sync(bgp);
+
 	/* Don't try to deregister if we're not connected to Zebra */
 	if (bgp_zclient->sock < 0)
 		return;
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Deregistering %s", bgp->name_pretty);
-
-	/* A VRF going away has nothing left to wait for */
-	bgp->gr_wait_for_evpn = false;
-	bgp->gr_evpn_route_sync = false;
-	bgp->gr_disable_held = false;
 
 	if (!bm->terminating && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE)
 		bgp_zebra_send_capabilities(bgp, true);
@@ -3505,8 +3502,8 @@ static void bgp_zebra_connected(struct zclient *zclient)
 			bgp_zebra_announce_table(bgp, afi, safi);
 		}
 
-		/* A VRF waiting for EVPN stays in GR, with or without peers */
-		if (bgp->gr_wait_for_evpn)
+		/* The VRF's own route sync may outlast the EVPN wait. */
+		if (bgp->gr_evpn_route_sync)
 			bgp_gr_vrf_resend_pending(bgp);
 		else
 			BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);

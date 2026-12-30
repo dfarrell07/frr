@@ -4798,11 +4798,43 @@ static void bgp_gr_send_held_disable(struct bgp *bgp)
 	bgp_zebra_send_capabilities(bgp, true);
 }
 
+static void bgp_gr_route_sync_done(struct bgp *bgp)
+{
+	bgp->gr_route_sync_pending = false;
+	bgp->gr_evpn_route_sync = false;
+	bgp_gr_send_held_disable(bgp);
+	if (!bm->terminating)
+		bgp_update_gr_completion();
+}
+
+/* The VRF can still have its own routes or FIB acknowledgments pending. */
+static void bgp_gr_vrf_end_wait(struct bgp *bgp)
+{
+	bgp->gr_wait_for_evpn = false;
+	bgp->gr_wait_for_evpn_blocked = false;
+}
+
+/* A kernel VRF can go away while its BGP instance stays configured.
+ * A peerless instance has no timer to finish the sync for it.
+ */
+void bgp_gr_vrf_cancel_route_sync(struct bgp *bgp)
+{
+	if (!bgp->gr_evpn_route_sync)
+		return;
+
+	bgp_gr_vrf_end_wait(bgp);
+	/* Deregistration handles the disable. Neither AFI remains pending. */
+	bgp->gr_disable_held = false;
+	bgp->gr_info[AFI_IP][SAFI_UNICAST].af_enabled = false;
+	bgp->gr_info[AFI_IP6][SAFI_UNICAST].af_enabled = false;
+	bgp_gr_route_sync_done(bgp);
+}
+
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bool route_sync_pending = false;
-	/* Only IPv4 and IPv6 routes are imported from EVPN */
-	bool wait_for_evpn = bgp->gr_wait_for_evpn && afi != AFI_L2VPN;
+	/* EVPN imports only into IPv4 and IPv6 unicast. */
+	bool wait_for_evpn = bgp->gr_wait_for_evpn && safi == SAFI_UNICAST;
 
 	if (wait_for_evpn) {
 		/* Reached for every route withdraw, report only the first */
@@ -4847,12 +4879,8 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 	}
 
 	if (!route_sync_pending) {
-		bgp->gr_route_sync_pending = false;
-		bgp->gr_evpn_route_sync = false;
-		bgp_gr_send_held_disable(bgp);
-		/* Set bgp master GR COMPLETE flag */
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
-		bgp_update_gr_completion();
+		bgp_gr_route_sync_done(bgp);
 	}
 }
 
@@ -5014,36 +5042,31 @@ static inline void bgp_gr_start_route_select_timer(struct bgp *bgp, afi_t afi, s
 			BGP_ROUTE_SELECT_DELAY, &bgp->gr_info[afi][safi].t_route_select);
 }
 
-static const safi_t bgp_gr_vrf_safis[] = { SAFI_UNICAST, SAFI_UNREACH };
-
 /*
  * A tenant VRF imports routes from the EVPN instance, which defers path
  * selection while it restarts; without peers it has no other routes. Mark
  * route sync pending for the VRF and leave it open until the EVPN instance
  * completes, so zebra does not consider the VRF synced before the imported
  * routes are installed.
- * Used when the VRF has no active peer; otherwise only gr_wait_for_evpn is set.
+ * With active peers the regular deferral timers already mark route sync pending.
  */
 void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 {
 	afi_t afi;
-	size_t si;
 
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
-		for (si = 0; si < array_size(bgp_gr_vrf_safis); si++) {
-			safi_t safi = bgp_gr_vrf_safis[si];
+		struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][SAFI_UNICAST];
 
-			bgp_vrf->gr_info[afi][safi].af_enabled = true;
-			bgp_vrf->gr_info[afi][safi].select_defer_over = true;
-			/* An earlier route sync of this VRF does not count */
-			bgp_vrf->gr_info[afi][safi].route_sync = false;
-			bgp_vrf->gr_info[afi][safi].route_sync_tier2 = false;
-			if (bgp_zebra_update(bgp_vrf, afi, safi,
-					     ZEBRA_CLIENT_ROUTE_UPDATE_PENDING) != BGP_GR_SUCCESS)
-				flog_warn(EC_BGP_ZEBRA_SEND,
-					  "%s: Failed to send GR route update pending for %s to zebra",
-					  bgp_vrf->name_pretty, get_afi_safi_str(afi, safi, false));
-		}
+		gr_info->af_enabled = true;
+		gr_info->select_defer_over = true;
+		/* An earlier route sync of this VRF does not count */
+		gr_info->route_sync = false;
+		gr_info->route_sync_tier2 = false;
+		if (bgp_zebra_update(bgp_vrf, afi, SAFI_UNICAST,
+				     ZEBRA_CLIENT_ROUTE_UPDATE_PENDING) != BGP_GR_SUCCESS)
+			flog_warn(EC_BGP_ZEBRA_SEND,
+				  "%s: Failed to send GR route update pending for %s to zebra",
+				  bgp_vrf->name_pretty, get_afi_safi_str(afi, SAFI_UNICAST, false));
 	}
 
 	bgp_vrf->gr_route_sync_pending = true;
@@ -5058,7 +5081,7 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 			   bgp_vrf->name_pretty);
 }
 
-/* zebra may have restarted and lost what a VRF waiting for EVPN told it */
+/* Replay outstanding AFIs even if the EVPN instance has already finished. */
 void bgp_gr_vrf_resend_pending(struct bgp *bgp_vrf)
 {
 	afi_t afi;
@@ -5088,8 +5111,8 @@ static void bgp_gr_complete_unless_fib_pending(struct bgp *bgp, afi_t afi, safi_
 }
 
 /*
- * The EVPN instance has completed route sync. Complete every AFI/SAFI of
- * the tenant VRFs waiting on it that has no deferred routes left. AFI/SAFIs
+ * The EVPN instance has completed route sync. Complete each unicast AFI of
+ * the tenant VRFs waiting on it that has no deferred routes left. AFIs
  * with deferred routes, or still waiting for the VRF's own peers, complete
  * once their own path selection is done.
  */
@@ -5098,50 +5121,46 @@ void bgp_gr_evpn_complete_waiting_vrfs(void)
 	struct listnode *node, *nnode;
 	struct bgp *bgp_vrf;
 	afi_t afi;
-	size_t si;
+	safi_t safi = SAFI_UNICAST;
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp_vrf)) {
 		if (!bgp_vrf->gr_wait_for_evpn)
 			continue;
 
-		bgp_vrf->gr_wait_for_evpn = false;
+		bgp_gr_vrf_end_wait(bgp_vrf);
 
 		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
-			for (si = 0; si < array_size(bgp_gr_vrf_safis); si++) {
-				safi_t safi = bgp_gr_vrf_safis[si];
-				struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][safi];
+			struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][safi];
 
-				if (!gr_info->af_enabled ||
-				    !BGP_GR_SELECT_DEFER_DONE(bgp_vrf, afi, safi))
-					continue;
+			if (!gr_info->af_enabled || !BGP_GR_SELECT_DEFER_DONE(bgp_vrf, afi, safi))
+				continue;
 
-				if (gr_info->route_sync_tier2) {
-					frrtrace(5, frr_bgp, gr_evpn_vrf_release, bgp_vrf->name_pretty,
-						 afi, safi, gr_info->gr_deferred, 4);
-					zlog_warn("%s: GR route sync for %s completed before EVPN deferred path selection",
-						  bgp_vrf->name_pretty, get_afi_safi_str(afi, safi, false));
-					continue;
-				}
-
-				if (gr_info->t_route_select) {
-					frrtrace(5, frr_bgp, gr_evpn_vrf_release, bgp_vrf->name_pretty,
-						 afi, safi, gr_info->gr_deferred, 3);
-					continue;
-				}
-
-				if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
-					zlog_debug("%s: EVPN route sync done, %u deferred routes left for %s",
-						   bgp_vrf->name_pretty, gr_info->gr_deferred,
-						   get_afi_safi_str(afi, safi, false));
-
-				frrtrace(5, frr_bgp, gr_evpn_vrf_release, bgp_vrf->name_pretty, afi, safi,
-					 gr_info->gr_deferred, gr_info->gr_deferred ? 2 : 1);
-
-				if (gr_info->gr_deferred)
-					bgp_gr_start_route_select_timer(bgp_vrf, afi, safi);
-				else
-					bgp_gr_complete_unless_fib_pending(bgp_vrf, afi, safi);
+			if (gr_info->route_sync_tier2) {
+				frrtrace(5, frr_bgp, gr_evpn_vrf_release, bgp_vrf->name_pretty,
+					 afi, safi, gr_info->gr_deferred, 4);
+				zlog_warn("%s: GR route sync for %s completed before EVPN deferred path selection",
+					  bgp_vrf->name_pretty, get_afi_safi_str(afi, safi, false));
+				continue;
 			}
+
+			if (gr_info->t_route_select) {
+				frrtrace(5, frr_bgp, gr_evpn_vrf_release, bgp_vrf->name_pretty,
+					 afi, safi, gr_info->gr_deferred, 3);
+				continue;
+			}
+
+			if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
+				zlog_debug("%s: EVPN route sync done, %u deferred routes left for %s",
+					   bgp_vrf->name_pretty, gr_info->gr_deferred,
+					   get_afi_safi_str(afi, safi, false));
+
+			frrtrace(5, frr_bgp, gr_evpn_vrf_release, bgp_vrf->name_pretty, afi, safi,
+				 gr_info->gr_deferred, gr_info->gr_deferred ? 2 : 1);
+
+			if (gr_info->gr_deferred)
+				bgp_gr_start_route_select_timer(bgp_vrf, afi, safi);
+			else
+				bgp_gr_complete_unless_fib_pending(bgp_vrf, afi, safi);
 		}
 	}
 }

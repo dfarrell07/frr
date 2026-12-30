@@ -229,6 +229,16 @@ def _kernel_deleted_host1_routes(monitor_file):
     return deleted
 
 
+def _start_gr_daemon(tgen, daemon):
+    r2 = tgen.gears["r2"]
+    opts = r2.net.daemons_options.get(daemon, "")
+    r2.net.daemons_options[daemon] = f"{opts} -K".strip()
+    try:
+        start_router_daemons(tgen, "r2", [daemon])
+    finally:
+        r2.net.daemons_options[daemon] = opts
+
+
 def test_evpn_session_and_routes():
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -295,17 +305,11 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
          neighbor 192.0.2.2 shutdown
         """)
 
-    saved_opts = {d: r2.net.daemons_options.get(d, "") for d in daemons}
-    for daemon, opts in saved_opts.items():
-        r2.net.daemons_options[daemon] = f"{opts} -K".strip()
-    try:
-        # The sweep only removes routes strictly older than the restart
-        # time, which has one second resolution.
-        start_router_daemons(tgen, "r2", ["zebra"])
-        time.sleep(2)
-        start_router_daemons(tgen, "r2", ["bgpd"])
-    finally:
-        r2.net.daemons_options.update(saved_opts)
+    # The sweep only removes routes strictly older than the restart
+    # time, which has one second resolution.
+    _start_gr_daemon(tgen, "zebra")
+    time.sleep(2)
+    _start_gr_daemon(tgen, "bgpd")
     config = os.path.join(r2.logdir, r2.name, "restart.conf")
     r2.cmd(f"cp {os.path.join(CWD, 'r2/frr.conf')} {config}")
     if vrf_peer:
@@ -354,12 +358,7 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
         kill_router_daemons(tgen, "r2", ["zebra"], save_config=False)
         # Judge only what the new zebra hears
         offset = os.path.getsize(_zebra_log(r2))
-        zebra_opts = r2.net.daemons_options.get("zebra", "")
-        r2.net.daemons_options["zebra"] = f"{zebra_opts} -K".strip()
-        try:
-            start_router_daemons(tgen, "r2", ["zebra"])
-        finally:
-            r2.net.daemons_options["zebra"] = zebra_opts
+        _start_gr_daemon(tgen, "zebra")
         result, _ = topotest.run_and_expect(_vrf_pending_sent, True, count=60, wait=1)
         assert result, "r2: vrf-blue did not send UPDATE_PENDING to the new zebra"
         time.sleep(EVPN_HOLD_TIME)
@@ -453,6 +452,158 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
         "r2: vrf-blue UPDATE_PENDING and UPDATE_COMPLETE counts differ "
         f"(pending={events['pending']}, complete={events['complete']})"
     )
+
+
+def _zebra_sync(router, vrf):
+    clients = json.loads(router.vtysh_cmd("show zebra client json"))
+    for client in clients.get("bgp", []):
+        for info in client.get("gracefulRestartInfo", []):
+            if info["vrf"] == vrf:
+                return {af["afi"]: af["routeSync"] for af in info["afis"]}
+    return {}
+
+
+@pytest.mark.parametrize("case", ["ipv4-only", "reconnect", "vrf-down"])
+def test_vrf_sync_lifetime(case, monkeypatch):
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    r1 = tgen.gears["r1"]
+    r2 = tgen.gears["r2"]
+
+    # Withhold both sessions. Let r1's R-bit expire before it helps r2.
+    r1.vtysh_cmd("""
+        configure terminal
+        router bgp 65001
+         bgp shutdown
+         neighbor 192.0.2.2 shutdown
+         neighbor 10.0.0.2 shutdown
+         no bgp shutdown
+        """)
+    time.sleep(R1_RESTART_TIME + 1)
+
+    # Load exactly one configuration. Reapplying frr.conf when just zebra
+    # restarts would start another round of deferral in bgpd.
+    monkeypatch.setattr(r2.net, "skip_unified_vtysh", True)
+    kill_router_daemons(tgen, "r2", ["zebra", "bgpd"], save_config=False)
+    _start_gr_daemon(tgen, "zebra")
+    _start_gr_daemon(tgen, "bgpd")
+    bgp_log = os.path.join(r2.logdir, r2.name, "bgpd.log")
+    offset = os.path.getsize(bgp_log)
+    config = os.path.join(r2.logdir, r2.name, "lifetime.conf")
+    with open(os.path.join(CWD, "r2/frr.conf")) as source:
+        cfg = source.read()
+    if case == "ipv4-only":
+        cfg = cfg.replace(" vni 1000\n", "")
+        cfg = re.sub(
+            r" address-family l2vpn evpn.*? exit-address-family", "", cfg, flags=re.S
+        )
+    elif case == "reconnect":
+        cfg += "router bgp 65002 vrf vrf-blue\n neighbor 10.0.0.1 remote-as 65001\n"
+    else:
+        cfg += """router bgp 65002
+ no bgp network import-check
+ address-family ipv4 unicast
+  network 198.18.2.2/32
+ exit-address-family
+"""
+    r2.cmd_raises(f"cat > {config}", stdin=cfg)
+    r2.cmd_raises(f"vtysh -f {config}")
+
+    def _complete():
+        return json.loads(r2.vtysh_cmd("show bgp router json"))["grComplete"]
+
+    def _blue():
+        return json.loads(r2.vtysh_cmd("show bgp vrfs vrf-blue json"))["vrf-blue"]
+
+    sync = functools.partial(_zebra_sync, r2, "vrf-blue")
+    if case == "ipv4-only":
+        # All supported families have timers, even without an EVPN peer.
+        result, _ = topotest.run_and_expect(sync, {1: True, 2: True}, count=30, wait=1)
+        assert result, "r2: peerless VRF waited for an IPv4-only default instance"
+        assert _zebra_sync(r2, "default")[1] is False
+        assert not _complete()
+        return
+
+    result, _ = topotest.run_and_expect(sync, {1: False, 2: False}, count=30, wait=1)
+    assert result and _blue()["grRouteSyncPending"]
+    assert _zebra_sync(r2, "default")[3] is False
+    if case == "vrf-down":
+        r2.cmd_raises("ip link del vrf-blue")
+        result, _ = topotest.run_and_expect(
+            lambda: _blue()["vrfId"], -1, count=30, wait=1
+        )
+        assert result, "r2: configured BGP instance did not go down"
+        assert not _blue()["grRouteSyncPending"]
+        assert not _complete()
+
+    r1.vtysh_cmd("""
+        configure terminal
+        router bgp 65001
+         no neighbor 192.0.2.2 shutdown
+        """)
+    result, _ = topotest.run_and_expect(
+        lambda: _zebra_sync(r2, "default").get(3), True, count=60, wait=1
+    )
+    assert result, "r2: EVPN did not complete"
+
+    if case == "reconnect":
+        # Only the tenant's IPv4 EOR is outstanding when zebra restarts.
+        r1.vtysh_cmd("""
+            configure terminal
+            router bgp 65001
+             no neighbor 10.0.0.2 graceful-restart-disable
+             bgp graceful-restart disable-eor
+             no neighbor 10.0.0.2 shutdown
+            """)
+        try:
+            result, _ = topotest.run_and_expect(
+                sync, {1: False, 2: True}, count=60, wait=1
+            )
+            assert result and not _complete()
+            neighbor = json.loads(
+                r2.vtysh_cmd("show bgp vrf vrf-blue neighbors 10.0.0.1 json")
+            )["10.0.0.1"]
+            assert neighbor["bgpState"] == "Established"
+            gr = neighbor["gracefulRestartInfo"]["ipv4Unicast"]
+            assert not gr["endOfRibStatus"]["endOfRibRecv"]
+            kill_router_daemons(tgen, "r2", ["zebra"], save_config=False)
+            _start_gr_daemon(tgen, "zebra")
+            result, _ = topotest.run_and_expect(sync, {1: False}, count=30, wait=1)
+            assert result, "r2: new zebra did not receive just the outstanding IPv4 AFI"
+        finally:
+            r1.vtysh_cmd("""
+                configure terminal
+                router bgp 65001
+                 no bgp graceful-restart disable-eor
+                end
+                clear bgp 10.0.0.2
+                """)
+        result, _ = topotest.run_and_expect(sync, {1: True}, count=60, wait=1)
+        assert result, "r2: new zebra did not complete vrf-blue IPv4"
+
+    result, _ = topotest.run_and_expect(_complete, True, count=60, wait=1)
+    assert result, "r2: graceful restart did not complete"
+    if case == "vrf-down":
+
+        def _received():
+            routes = json.loads(
+                r1.vtysh_cmd("show bgp ipv4 unicast 198.18.2.2/32 json")
+            )
+            return bool(routes.get("paths"))
+
+        result, _ = topotest.run_and_expect(_received, True, count=60, wait=1)
+        assert result, "r2: UPDATE still held after vrf-blue went down"
+
+        # A peerless wait should never synthesize a SAFI_UNREACH update.
+        with open(bgp_log, errors="replace") as log:
+            log.seek(offset)
+            messages = log.read()
+        assert "VRF vrf-blue: Route sync waits for EVPN" in messages
+        assert not re.search(
+            r"bgp_zebra_update: VRF vrf-blue afi: \d+ safi: UNREACH", messages
+        )
 
 
 if __name__ == "__main__":
