@@ -115,10 +115,14 @@ def test_evpn_enabled():
 
 
 @retry(retry_timeout=30)
-def check_access_vlan(router, expected):
+def check_access_vlan(router, expected, count=None):
     output = json.loads(router.vtysh_cmd("show evpn access-vlan br10 10 json"))
     if output.get("vni") != expected:
         return "L2-VNI of VLAN 10 is not {}: {}".format(expected, output)
+    if count is not None:
+        owner = "vxlan{}".format(expected) if expected else None
+        if output.get("vxlanIf") != owner or output.get("vniCount", 0) != count:
+            return "Expected owner {} and {} VNIs: {}".format(owner, count, output)
     return True
 
 
@@ -171,6 +175,31 @@ def test_vxlan_leaves_bridge():
         result = check_access_vlan(r1, vni)
         assert result is True, "{}: {}".format(cmd, result)
 
+    # Overlap two VNIs during migration. Remove the original owner first,
+    # then recreate it and remove it again as the secondary mapping.
+    add11 = (
+        "ip link add vxlan11 type vxlan id 11 dstport 4789 local 10.0.0.1"
+        " && ip link set vxlan11 up && ip link set vxlan11 master br10"
+        " && bridge vlan add dev vxlan11 vid 10 pvid untagged"
+    )
+    for cmd, vni, count in (
+        (add + " && " + join, 10, 1),
+        (add11, 10, 2),
+        (leave, 11, 1),
+        ("ip link del vxlan10", 11, 1),
+        (add + " && " + join, 11, 2),
+        (leave, 11, 1),
+        ("ip link del vxlan10", 11, 1),
+        ("ip link set vxlan11 nomaster", None, 0),
+    ):
+        r1.cmd_raises(cmd)
+        if cmd == "ip link del vxlan10":
+            result = check_evpn(r1, {"numL2Vnis": 1})
+            assert result is True, result
+        result = check_access_vlan(r1, vni, count)
+        assert result is True, "{}: {}".format(cmd, result)
+
+    r1.cmd_raises("ip link del vxlan11")
     r1.cmd_raises("ip link del br10")
     assert not tgen.routers_have_failure(), tgen.errors
 
