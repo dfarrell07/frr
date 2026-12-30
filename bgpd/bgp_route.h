@@ -1068,6 +1068,7 @@ extern void bgp_dest_decrement_gr_fib_install_pending_count(struct bgp_dest *des
 extern void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi);
 extern void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf);
 extern void bgp_gr_evpn_complete_waiting_vrfs(void);
+extern void bgp_gr_vrf_resend_pending(struct bgp *bgp_vrf);
 extern bool bgp_update_martian_nexthop(struct bgp *bgp, afi_t afi, safi_t safi,
 				       uint8_t type, uint8_t stype,
 				       struct attr *attr, struct bgp_dest *dest);

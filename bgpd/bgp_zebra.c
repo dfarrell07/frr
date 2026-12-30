@@ -3500,7 +3500,11 @@ static void bgp_zebra_connected(struct zclient *zclient)
 			bgp_zebra_announce_table(bgp, afi, safi);
 		}
 
-		BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
+		/* A VRF waiting for EVPN stays in GR, with or without peers */
+		if (bgp->gr_wait_for_evpn)
+			bgp_gr_vrf_resend_pending(bgp);
+		else
+			BGP_GR_ROUTER_DETECT_AND_SEND_CAPABILITY_TO_ZEBRA(bgp, bgp->peer);
 	}
 
 	/* Retry the deferred suppress-fib-pending configuration */

@@ -5002,6 +5002,7 @@ static const safi_t bgp_gr_vrf_safis[] = { SAFI_UNICAST, SAFI_UNREACH };
  * route sync pending for the VRF and leave it open until the EVPN instance
  * completes, so zebra does not consider the VRF synced before the imported
  * routes are installed.
+ * Used when the VRF has no active peer; otherwise only gr_wait_for_evpn is set.
  */
 void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 {
@@ -5034,6 +5035,22 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 	if (BGP_DEBUG(graceful_restart, GRACEFUL_RESTART))
 		zlog_debug("%s: Route sync waits for EVPN deferred path selection",
 			   bgp_vrf->name_pretty);
+}
+
+/* zebra may have restarted and lost what a VRF waiting for EVPN told it */
+void bgp_gr_vrf_resend_pending(struct bgp *bgp_vrf)
+{
+	afi_t afi;
+
+	bgp_zebra_send_capabilities(bgp_vrf, false);
+
+	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+		struct graceful_restart_info *gr_info = &bgp_vrf->gr_info[afi][SAFI_UNICAST];
+
+		if (gr_info->af_enabled && !gr_info->route_sync_tier2)
+			bgp_zebra_update(bgp_vrf, afi, SAFI_UNICAST,
+					 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
+	}
 }
 
 /* With no routes left to select, complete unless FIB acknowledgments are still due */
