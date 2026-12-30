@@ -83,6 +83,7 @@ extern void bgp_process_packet(struct event *event);
 extern void bgp_close_after_ibuf(struct peer_connection *connection, size_t queued);
 
 extern void bgp_send_delayed_eor(struct bgp *bgp);
+extern void bgp_complete_gr_and_release(void);
 
 extern struct bgp_notify
 bgp_notify_decapsulate_hard_reset(struct bgp_notify *notify);

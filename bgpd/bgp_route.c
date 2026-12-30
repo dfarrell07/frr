@@ -4815,7 +4815,7 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 		bgp->gr_route_sync_pending = false;
 		/* Set bgp master GR COMPLETE flag */
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
-		bgp_update_gr_completion();
+		bgp_complete_gr_and_release();
 	}
 }
 

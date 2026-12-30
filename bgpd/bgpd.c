@@ -5301,7 +5301,7 @@ int bgp_delete(struct bgp *bgp)
 	/* No timer completes this instance any more, stop waiting for it */
 	if (bgp->gr_route_sync_pending) {
 		bgp->gr_route_sync_pending = false;
-		bgp_update_gr_completion();
+		bgp_complete_gr_and_release();
 	}
 
 	/* Delete route flap dampening configuration */

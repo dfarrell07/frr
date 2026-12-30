@@ -422,7 +422,8 @@ static void bgp_write_proceed_actions(struct peer_connection *connection)
 			    && peer->synctime
 			    && !CHECK_FLAG(peer->af_sflags[afi][safi],
 					   PEER_STATUS_EOR_SEND)
-			    && safi != SAFI_MPLS_VPN) {
+			    && safi != SAFI_MPLS_VPN
+			    && !CHECK_FLAG(peer->bgp->flags, BGP_FLAG_GR_DISABLE_EOR)) {
 				BGP_TIMER_ON(connection->t_generate_updgrp_packets,
 					     bgp_generate_updgrp_packets, 0);
 				return;
@@ -4658,6 +4659,26 @@ done:
 
 	if (count)
 		event_add_event(bm->master, bgp_process_packet, NULL, 0, &bm->e_process_packet);
+}
+
+/*
+ * Mark graceful restart complete if no instance waits any more. Instances held
+ * back UPDATEs until then, so wake the peers of all of them.
+ */
+void bgp_complete_gr_and_release(void)
+{
+	bool was_pending = bgp_in_graceful_restart();
+	struct listnode *node;
+	struct bgp *bgp;
+
+	bgp_update_gr_completion();
+
+	if (!was_pending || bgp_in_graceful_restart() || bm->terminating)
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		if (!CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			bgp_send_delayed_eor(bgp);
 }
 
 /* Send EOR when routes are processed by selection deferral timer */
