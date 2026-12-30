@@ -250,8 +250,11 @@ def test_evpn_session_and_routes():
 # again that vrf-blue has not completed. bgpd does not give the new zebra the GR
 # capability of the default instance again, so zebra does not log when the EVPN
 # instance completes: check that vrf-blue does not complete while it is held.
+# In the last one the peer of vrf-blue has graceful restart disabled and only
+# comes up while the VRF waits: vrf-blue must stay enabled in zebra.
 @pytest.mark.parametrize(
-    "vrf_peer,zebra_restart", [(False, False), (True, False), (False, True)]
+    "vrf_peer,zebra_restart",
+    [(False, False), (True, False), (False, True), ("late", False)],
 )
 def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request):
     tgen = get_topogen()
@@ -310,6 +313,11 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
             "printf 'router bgp 65002 vrf vrf-blue\n"
             f" neighbor 10.0.0.1 remote-as 65001\n' >> {config}"
         )
+    if vrf_peer == "late":
+        r2.cmd(
+            "printf ' neighbor 10.0.0.1 graceful-restart-disable\n"
+            f" neighbor 10.0.0.1 shutdown\n' >> {config}"
+        )
     r2.cmd(f"vtysh -f {config}")
 
     def _vrf_pending_sent():
@@ -318,13 +326,29 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
 
     result, _ = topotest.run_and_expect(_vrf_pending_sent, True, count=60, wait=1)
     assert result, "r2: vrf-blue did not send UPDATE_PENDING after restart"
+    # Only what happens during the EVPN wait counts, not the config load before it
+    held_offset = os.path.getsize(_zebra_log(r2))
+    if vrf_peer == "late":
+        r2.vtysh_cmd("""
+            configure terminal
+            router bgp 65002 vrf vrf-blue
+             no neighbor 10.0.0.1 shutdown
+            """)
     if vrf_peer:
         test_func = functools.partial(
             _established, r2, "vrf vrf-blue ipv4 unicast", "10.0.0.1"
         )
         result, _ = topotest.run_and_expect(test_func, True, count=60, wait=1)
         assert result, "r2: vrf-blue session with r1 not established"
+    if vrf_peer == "late":
+        r2.vtysh_cmd("clear bgp vrf vrf-blue 10.0.0.1")
+        result, _ = topotest.run_and_expect(test_func, True, count=60, wait=1)
+        assert result, "r2: vrf-blue session with r1 not re-established"
     time.sleep(EVPN_HOLD_TIME)
+    with open(_zebra_log(r2), "r", errors="replace") as logf:
+        logf.seek(held_offset)
+        disabled = "instance GR disabled" in logf.read()
+    assert not disabled, "r2: GR of an instance disabled while EVPN is held"
 
     if zebra_restart:
         kill_router_daemons(tgen, "r2", ["zebra"], save_config=False)
@@ -354,16 +378,37 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
 
     def _route_sync_done():
         events = _route_sync_events(r2, offset)
+        # bgpd may tell a restarted zebra more than once that a VRF is pending
+        if zebra_restart:
+            return all(events["complete"].get(afi, 0) == 1 for afi in (1, 2))
         return (
             all(
                 events["complete"].get(afi, 0) >= events["pending"].get(afi, 0) > 0
                 for afi in (1, 2)
             )
-            and (events["evpn_complete"] or zebra_restart)
+            and events["evpn_complete"]
         )
 
     result, _ = topotest.run_and_expect(_route_sync_done, True, count=120, wait=1)
     _wait_for_host1_routes(tgen, r2)
+
+    if vrf_peer == "late":
+
+        def _held_disable_sent():
+            with open(_zebra_log(r2), "r", errors="replace") as logf:
+                logf.seek(held_offset)
+                return (
+                    "Instance info is being deleted for client bgp vrf vrf-blue"
+                    in logf.read()
+                )
+
+        # zebra sweeps nothing for a VRF once it has dropped its GR state
+        result_held, _ = topotest.run_and_expect(
+            _held_disable_sent, True, count=30, wait=1
+        )
+        assert result_held, "r2: GR disable not sent after the EVPN wait"
+        missing = _missing_host1_routes(r2)
+        assert not missing, f"r2: routes lost after the held GR disable: {missing}"
 
     # The monitor has caught up once it reports a change made after the others
     r2.cmd_raises("ip route add blackhole 198.18.0.1/32")
@@ -384,6 +429,7 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
     logger.info(f"r2 kernel deletes of host1 routes: {kernel_deleted}")
 
     assert result, f"r2: vrf-blue GR route sync did not finish: {events}"
+
     assert not events["stale_deleted"], (
         "r2: zebra deleted the EVPN-imported vrf-blue routes "
         f"{events['stale_deleted']} as stale during graceful restart"
@@ -400,7 +446,10 @@ def test_vrf_routes_kept_over_graceful_restart(vrf_peer, zebra_restart, request)
         "r2: vrf-blue sent UPDATE_PENDING for AFI "
         f"{sorted(events['reopened'])} after its UPDATE_COMPLETE"
     )
-    assert events["pending"] == events["complete"], (
+    assert not zebra_restart or events["complete"] == {1: 1, 2: 1}, (
+        f"r2: vrf-blue did not send one UPDATE_COMPLETE per AFI: {events['complete']}"
+    )
+    assert zebra_restart or events["pending"] == events["complete"], (
         "r2: vrf-blue UPDATE_PENDING and UPDATE_COMPLETE counts differ "
         f"(pending={events['pending']}, complete={events['complete']})"
     )
