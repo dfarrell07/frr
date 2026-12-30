@@ -452,6 +452,8 @@ void zread_client_capabilities(ZAPI_HANDLER_ARGS)
 				 api.safi);
 
 			info->af_enabled[api.afi] = true;
+			/* A new route sync, an earlier completion does not count */
+			info->route_sync[api.afi] = false;
 			if (!zrouter.gr_update_pending_time_recorded) {
 				client->update_pending_time = monotime(NULL);
 				zrouter.gr_update_pending_time_recorded = true;

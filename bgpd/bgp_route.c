@@ -5014,6 +5014,9 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 
 			bgp_vrf->gr_info[afi][safi].af_enabled = true;
 			bgp_vrf->gr_info[afi][safi].select_defer_over = true;
+			/* An earlier route sync of this VRF does not count */
+			bgp_vrf->gr_info[afi][safi].route_sync = false;
+			bgp_vrf->gr_info[afi][safi].route_sync_tier2 = false;
 			if (bgp_zebra_update(bgp_vrf, afi, safi,
 					     ZEBRA_CLIENT_ROUTE_UPDATE_PENDING) != BGP_GR_SUCCESS)
 				flog_warn(EC_BGP_ZEBRA_SEND,
@@ -5024,6 +5027,7 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 
 	bgp_vrf->gr_route_sync_pending = true;
 	bgp_vrf->gr_wait_for_evpn = true;
+	bgp_vrf->gr_wait_for_evpn_blocked = false;
 
 	frrtrace(3, frr_bgp, gr_vrf_wait_for_evpn, bgp_vrf->name_pretty, bgp_vrf->vrf_id, true);
 
@@ -5162,10 +5166,12 @@ static inline void bgp_evpn_handle_deferred_bestpath_for_vrfs(void)
 
 			bgp_vrf->gr_route_sync_pending = true;
 			gr_info->af_enabled = true;
-			if (!pending_sent)
+			if (!pending_sent) {
+				gr_info->route_sync = false;
+				gr_info->route_sync_tier2 = false;
 				bgp_zebra_update(bgp_vrf, tmp_afi, tmp_safi,
 						 ZEBRA_CLIENT_ROUTE_UPDATE_PENDING);
-			else
+			} else
 				frrtrace(3, frr_bgp, gr_vrf_pending_skip, bgp_vrf->name_pretty, tmp_afi,
 					 tmp_safi);
 			bgp_vrf->gr_info[tmp_afi][tmp_safi].select_defer_over = true;
