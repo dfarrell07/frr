@@ -413,6 +413,19 @@ void zebra_l2_vxlanif_del(struct interface *ifp)
 }
 
 /*
+ * A VxLAN has left the bridge given in arg: take the L2-VNI off its access
+ * VLAN, which would otherwise keep a pointer to it. The kernel drops the port
+ * VLANs of such an interface, so also forget the access VLAN.
+ */
+static int zebra_l2_vxlan_access_vlan_left(struct zebra_if *zif, struct zebra_vxlan_vni *vni,
+					   void *arg)
+{
+	zebra_evpn_vl_vxl_bridge_deref(vni->access_vlan, vni->vni, *(ifindex_t *)arg);
+	vni->access_vlan = 0;
+	return 0;
+}
+
+/*
  * Map or unmap interface from bridge.
  * NOTE: It is currently assumped that an interface has to be unmapped
  * from a bridge before it can be mapped to another bridge.
@@ -472,8 +485,15 @@ void zebra_l2if_update_bridge_slave(struct interface *ifp,
 		 * Note that this should be done *prior*
 		 * to unmapping the interface from the bridge.
 		 */
-		if (zif->zif_type == ZEBRA_IF_VXLAN)
+		if (zif->zif_type == ZEBRA_IF_VXLAN) {
 			zebra_vxlan_if_update(ifp, &ctx);
+			/*
+			 * Only now: removing the MACs and neighbors needed the
+			 * SVI and the ES-EVI of the access VLAN.
+			 */
+			zebra_vxlan_if_vni_iterate(zif, zebra_l2_vxlan_access_vlan_left,
+						   &old_bridge_ifindex);
+		}
 		if (zif->es_info.es)
 			zebra_evpn_es_local_br_port_update(zif);
 

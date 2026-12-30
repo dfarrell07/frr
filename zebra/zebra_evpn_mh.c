@@ -804,10 +804,8 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 }
 
 /* handle VLAN->VxLAN_IF deref */
-void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
-			     struct zebra_if *vxlan_zif)
+void zebra_evpn_vl_vxl_bridge_deref(uint16_t vid, vni_t vni_id, ifindex_t bridge_ifindex)
 {
-	struct interface *br_if;
 	struct zebra_evpn_access_bd *acc_bd;
 
 	if (!vid)
@@ -816,11 +814,10 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 	if (!vni_id)
 		return;
 
-	br_if = vxlan_zif->brslave_info.br_if;
-	if (!br_if)
+	if (bridge_ifindex == IFINDEX_INTERNAL)
 		return;
 
-	acc_bd = zebra_evpn_acc_vl_find(vid, br_if);
+	acc_bd = zebra_evpn_acc_vl_find_index(vid, bridge_ifindex);
 	if (!acc_bd)
 		return;
 
@@ -829,8 +826,8 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 		return;
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("access vlan %d bridge %s vni %u deref", acc_bd->vid,
-			   br_if->name, vni_id);
+		zlog_debug("access vlan %d bridge ifindex %u vni %u deref", acc_bd->vid,
+			   bridge_ifindex, vni_id);
 
 	if (acc_bd->zevpn)
 		zebra_evpn_acc_bd_evpn_set(acc_bd, NULL, acc_bd->zevpn);
@@ -841,6 +838,15 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 
 	/* if there are no other references the access_bd can be freed */
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
+}
+
+void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
+			     struct zebra_if *vxlan_zif)
+{
+	struct interface *br_if = vxlan_zif->brslave_info.br_if;
+
+	if (br_if)
+		zebra_evpn_vl_vxl_bridge_deref(vid, vni_id, br_if->ifindex);
 }
 
 /* handle BridgeIf<->AccessBD cleanup */

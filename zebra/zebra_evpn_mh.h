@@ -313,6 +313,7 @@ extern void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn);
 extern void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn);
 extern void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 				  struct zebra_if *vxlan_zif);
+extern void zebra_evpn_vl_vxl_bridge_deref(uint16_t vid, vni_t vni_id, ifindex_t bridge_ifindex);
 extern void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 				    struct zebra_if *vxlan_zif);
 extern void zebra_evpn_vl_mbr_ref(uint16_t vid, struct zebra_if *zif);
