@@ -10533,6 +10533,9 @@ static int peer_unshut_after_cfg(struct bgp *bgp)
 		/* start select-deferral-timer for all GR supported afi safi */
 		bgp_gr_start_all_deferral_timers(bgp);
 		bgp->gr_wait_for_evpn = wait_for_evpn;
+		/* A config reload must not end a route sync still running */
+		if (wait_for_evpn)
+			bgp->gr_evpn_route_sync = true;
 	}
 
 	return 0;

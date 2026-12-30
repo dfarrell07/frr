@@ -2739,6 +2739,11 @@ void bgp_zebra_instance_deregister(struct bgp *bgp)
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("Deregistering %s", bgp->name_pretty);
 
+	/* A VRF going away has nothing left to wait for */
+	bgp->gr_wait_for_evpn = false;
+	bgp->gr_evpn_route_sync = false;
+	bgp->gr_disable_held = false;
+
 	if (!bm->terminating && bgp->present_zebra_gr_state == ZEBRA_GR_ENABLE)
 		bgp_zebra_send_capabilities(bgp, true);
 
@@ -5068,6 +5073,18 @@ int bgp_zebra_send_capabilities(struct bgp *bgp, bool disable)
 {
 	struct zapi_cap api;
 	int ret = BGP_GR_SUCCESS;
+
+	/*
+	 * A restarting VRF that waits for EVPN stays enabled until its route
+	 * sync completes, whatever its own peers negotiate: zebra would
+	 * otherwise let the EVPN stale sweep remove its routes before they are
+	 * installed again. The disable is sent then.
+	 */
+	if (disable && bgp->gr_evpn_route_sync &&
+	    bgp_global_gr_mode_get(bgp) != GLOBAL_DISABLE) {
+		bgp->gr_disable_held = true;
+		return BGP_GR_SUCCESS;
+	}
 
 	if (BGP_DEBUG(zebra, ZEBRA))
 		zlog_debug("%s: Sending %sable for %s", __func__,

@@ -4780,6 +4780,24 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 	return;
 }
 
+/* Send a GR disable held while the VRF waited for EVPN, if it still applies */
+static void bgp_gr_send_held_disable(struct bgp *bgp)
+{
+	struct listnode *node;
+	struct peer *peer;
+
+	if (!bgp->gr_disable_held)
+		return;
+	bgp->gr_disable_held = false;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		if (CHECK_FLAG(peer->flags, PEER_FLAG_GRACEFUL_RESTART))
+			return;
+	}
+
+	bgp_zebra_send_capabilities(bgp, true);
+}
+
 void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 {
 	bool route_sync_pending = false;
@@ -4830,6 +4848,8 @@ void bgp_process_gr_deferral_complete(struct bgp *bgp, afi_t afi, safi_t safi)
 
 	if (!route_sync_pending) {
 		bgp->gr_route_sync_pending = false;
+		bgp->gr_evpn_route_sync = false;
+		bgp_gr_send_held_disable(bgp);
 		/* Set bgp master GR COMPLETE flag */
 		frrtrace(3, frr_bgp, gr_update_complete, bgp->name_pretty, afi, safi);
 		bgp_update_gr_completion();
@@ -5028,6 +5048,7 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 
 	bgp_vrf->gr_route_sync_pending = true;
 	bgp_vrf->gr_wait_for_evpn = true;
+	bgp_vrf->gr_evpn_route_sync = true;
 	bgp_vrf->gr_wait_for_evpn_blocked = false;
 
 	frrtrace(3, frr_bgp, gr_vrf_wait_for_evpn, bgp_vrf->name_pretty, bgp_vrf->vrf_id, true);

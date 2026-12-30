@@ -847,6 +847,10 @@ struct bgp {
 	bool gr_wait_for_evpn;
 	/* An early route sync completion was blocked while waiting */
 	bool gr_wait_for_evpn_blocked;
+	/* Set with the wait, until the route sync of the VRF completes */
+	bool gr_evpn_route_sync;
+	/* A GR disable was not sent to zebra in that time */
+	bool gr_disable_held;
 
 	/* BGP Per AF flags */
 	uint16_t af_flags[AFI_MAX][SAFI_MAX];
