@@ -5036,6 +5036,19 @@ void bgp_gr_vrf_wait_for_evpn(struct bgp *bgp_vrf)
 			   bgp_vrf->name_pretty);
 }
 
+/* With no routes left to select, complete unless FIB acknowledgments are still due */
+static void bgp_gr_complete_unless_fib_pending(struct bgp *bgp, afi_t afi, safi_t safi)
+{
+	/* t_select_deferral will be NULL when either gr_route_fib_install_pending_cnt is 0
+	 * or deferral timer for fib install expires.
+	 * Also proceed if pending count is already zero (e.g. EVPN
+	 * MACIP routes skip FIB tracking), no FIB acks to wait for.
+	 */
+	if (!BGP_SUPPRESS_FIB_ENABLED(bgp) || !bgp->gr_info[afi][safi].t_select_deferral ||
+	    !bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt)
+		bgp_process_gr_deferral_complete(bgp, afi, safi);
+}
+
 /*
  * The EVPN instance has completed route sync. Complete every AFI/SAFI of
  * the tenant VRFs waiting on it that has no deferred routes left. AFI/SAFIs
@@ -5089,7 +5102,7 @@ void bgp_gr_evpn_complete_waiting_vrfs(void)
 				if (gr_info->gr_deferred)
 					bgp_gr_start_route_select_timer(bgp_vrf, afi, safi);
 				else
-					bgp_process_gr_deferral_complete(bgp_vrf, afi, safi);
+					bgp_gr_complete_unless_fib_pending(bgp_vrf, afi, safi);
 			}
 		}
 	}
@@ -5329,14 +5342,7 @@ void bgp_do_deferred_path_selection(struct bgp *bgp, afi_t afi, safi_t safi)
 	 * not running or has expired.
 	 */
 	if (!bgp->gr_info[afi][safi].gr_deferred) {
-		/* t_select_deferral will be NULL when either gr_route_fib_install_pending_cnt is 0
-		 * or deferral timer for fib install expires.
-		 * Also proceed if pending count is already zero (e.g. EVPN
-		 * MACIP routes skip FIB tracking), no FIB acks to wait for.
-		 */
-		if (!BGP_SUPPRESS_FIB_ENABLED(bgp) || !bgp->gr_info[afi][safi].t_select_deferral ||
-		    !bgp->gr_info[afi][safi].gr_route_fib_install_pending_cnt)
-			bgp_process_gr_deferral_complete(bgp, afi, safi);
+		bgp_gr_complete_unless_fib_pending(bgp, afi, safi);
 	} else {
 		/*
 		 * Check if there are more routes to be processed
