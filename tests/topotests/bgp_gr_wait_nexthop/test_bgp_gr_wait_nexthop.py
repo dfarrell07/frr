@@ -14,9 +14,9 @@ UPDATE_COMPLETE before it knows the next hop, it has not selected the route,
 and zebra deletes it from the kernel. The deletion depends on timing, so check
 the order in the log.
 
-The IPv6 route is checked once more without the IPv4 neighbor, so that no IPv4
-registration holds its selection back. A last run kills zebra before it can
-answer: bgpd must then complete without waiting for the deferral timer.
+Repeat with a prior answer for the IPv4 address, either for import checking
+or before requiring connected resolution. Also check IPv6 on its own and
+recovery when zebra dies before answering.
 """
 
 import os
@@ -52,7 +52,9 @@ def expect_true(func):
     assert result is True
 
 
-@pytest.mark.parametrize("case", ["both", "ipv6_only", "zebra_lost"])
+@pytest.mark.parametrize(
+    "case", ["both", "ipv6_only", "import_check", "connected", "zebra_lost"]
+)
 def test_nexthops_known_before_completion(case):
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -69,6 +71,11 @@ def test_nexthops_known_before_completion(case):
     def routes_installed():
         routes = r1.cmd("ip route show proto bgp; ip -6 route show proto bgp")
         return all(prefix in routes for prefix in prefixes)
+
+    def gr_complete():
+        return r1.vtysh_cmd("show bgp router json", isjson=True, daemon="bgpd").get(
+            "grComplete"
+        )
 
     # An earlier case may have removed a neighbor
     r1.cmd("vtysh -f {}".format(os.path.join(CWD, "r1/frr.conf")))
@@ -89,33 +96,78 @@ def test_nexthops_known_before_completion(case):
     r1.cmd("vtysh -f {}".format(os.path.join(CWD, "r1/frr.conf")))
     afis = {"IPv4": (1, "192.168.12.2/", "192.168.12.3/")}
     afis["IPv6"] = (2, "2001:db8:12::2/", "fe80:")
+    config = "configure terminal\nrouter bgp 65001\n"
     if case == "ipv6_only":
-        r1.vtysh_cmd(
-            "configure terminal\nrouter bgp 65001\nno neighbor 192.168.12.2"
-        )
+        r1.vtysh_cmd(config + "no neighbor 192.168.12.2")
         del afis["IPv4"]
         del prefixes[0]
+    elif case == "connected":
+        # The link-local interface event can revalidate an old IPv4 next hop.
+        r1.vtysh_cmd(config + "no neighbor 2001:db8:12::2")
+        del afis["IPv6"]
+        del prefixes[1]
     for _, nexthop, _ in afis.values():
         expect_true(lambda: "NH update for " + nexthop in log(r1)[start:])
 
+    if case in ("import_check", "zebra_lost"):
+        # Use a separate import on reconnect to check both cache walks.
+        network = "192.168.12.3" if case == "import_check" else "192.168.12.4"
+        ipv4 = config + "bgp network import-check\naddress-family ipv4 unicast\n"
+        r1.vtysh_cmd(ipv4 + "network " + network + "/32")
+        expect_true(lambda: "NH update for " + network + "/" in log(r1)[start:])
+    elif case == "connected":
+        # Track the route's next hop as an eBGP peer, without awaiting its EOR.
+        r1.vtysh_cmd(
+            config + "neighbor 192.168.12.3 remote-as 65002\n"
+            "neighbor 192.168.12.3 graceful-restart-disable\n"
+            "neighbor 192.168.12.3 disable-connected-check"
+        )
+        expect_true(
+            lambda: "192.168.12.3 valid"
+            in r1.vtysh_cmd("show bgp nexthop 192.168.12.3")
+        )
+
     # Hold back zebra's answers until every End-of-RIB has arrived
+    start = len(log(r1))
     try:
         r1.cmd_raises("pkill -STOP -F /var/run/frr/zebra.pid")
+        if case == "connected":
+            r1.vtysh_cmd(
+                config + "no neighbor 192.168.12.3 disable-connected-check",
+                daemon="bgpd",
+            )
+            expect_true(
+                lambda: "Must be Connected"
+                in r1.vtysh_cmd("show bgp nexthop 192.168.12.3", daemon="bgpd")
+            )
+            assert "Allocated bnc 192.168.12.3/" not in log(r1)[start:]
         r2.vtysh_cmd(shutdown.format("no "))
         for afi in afis:
             eor = "rcvd End-of-RIB for {} Unicast".format(afi)
             expect_true(lambda: eor in log(r1)[start:])
+        if "IPv4" in afis:
+            assert gr_complete() is False
         if case == "zebra_lost":
             r1.cmd_raises("pkill -KILL -F /var/run/frr/zebra.pid")
     finally:
         r1.cmd("pkill -CONT -F /var/run/frr/zebra.pid")
     # Far less than the default select-defer-time
-    expect_true(
-        lambda: r1.vtysh_cmd("show bgp router json", isjson=True).get("grComplete")
-    )
+    expect_true(gr_complete)
 
     if case == "zebra_lost":
+        start = len(log(r1))
         start_router_daemons(tgen, "r1", ["zebra"])
+        for address in ("192.168.12.3", network):
+            expect_true(lambda: "NH update for " + address + "/" in log(r1)[start:])
+        # A retained kernel route alone does not prove zebra learned it again.
+        assert topotest.router_json_cmp_retry(
+            r1,
+            "show ip route 198.51.100.1/32 json",
+            {"198.51.100.1/32": [{"protocol": "bgp", "selected": True}]},
+            retry_timeout=60,
+        )
+        expect_true(routes_installed)
+        r1.vtysh_cmd(ipv4 + "no network " + network + "/32")
         return
 
     for afi, _, nexthop in afis.values():
@@ -129,6 +181,10 @@ def test_nexthops_known_before_completion(case):
         assert "NH update for " + nexthop in before, "completed too early"
 
     expect_true(routes_installed)
+    if case == "import_check":
+        r1.vtysh_cmd(ipv4 + "no network " + network + "/32")
+    elif case == "connected":
+        r1.vtysh_cmd(config + "no neighbor 192.168.12.3")
 
 
 if __name__ == "__main__":

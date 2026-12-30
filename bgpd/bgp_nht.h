@@ -51,11 +51,9 @@ void bgp_replace_nexthop_by_peer(struct peer_connection *from, struct peer_conne
  */
 extern void bgp_delete_connected_nexthop(afi_t afi, struct peer *peer);
 
-/*
- * Cleanup nexthop registration and status information for BGP nexthops
- * pertaining to this VRF. This is invoked upon VRF deletion.
- */
-extern void bgp_cleanup_nexthops(struct bgp *bgp);
+/* Forget zebra registrations on disconnect or VRF deletion. */
+extern void bgp_cleanup_nexthops(struct bgp *bgp, bool vrf_down);
+extern void bgp_nht_complete(struct bgp_nexthop_cache *bnc);
 
 /*
  * Add or remove the tracking of the bgp_path_info that
@@ -69,7 +67,6 @@ extern void path_nh_map(struct bgp_path_info *path,
  * any nexthops we may have sitting around
  */
 extern void bgp_nht_register_nexthops(struct bgp *bgp);
-extern void bgp_nht_stop_gr_wait(struct bgp *bgp);
 
 /*
  * When we have the the PEER_FLAG_CAPABILITY_ENHE flag

@@ -1761,12 +1761,8 @@ void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi)
 			zlog_debug("%s: GR check path select for %s, gr_deferred=%u",
 				   bgp->name_pretty, get_afi_safi_str(afi, safi, false),
 				   bgp->gr_info[afi][safi].gr_deferred);
-		/*
-		 * No path is selected before its next hop is evaluated.
-		 * bgp_nexthop_update() calls again when zebra has answered,
-		 * unless the deferral timer expires first.
-		 */
-		gr_info->wait_nht = bgp->nht_last_sent.family != AF_UNSPEC &&
+		/* Retry after the last evaluation or when the deferral timer expires. */
+		gr_info->wait_nht = bgp->nht_pending &&
 				    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi);
 		if (gr_info->wait_nht)
 			return;
@@ -1942,6 +1938,7 @@ static void bgp_start_deferral_timer(struct bgp *bgp, afi_t afi, safi_t safi,
 	gr_info->select_defer_over = false;
 	gr_info->select_defer_over_tier2 = false;
 	gr_info->select_defer_tier2_required = false;
+	gr_info->wait_nht = false;
 	gr_info->route_sync = false;
 	gr_info->route_sync_tier2 = false;
 

@@ -665,6 +665,27 @@ static void bgp_bnc_mark_nht_important(struct bgp_nexthop_cache *bnc, struct zap
 
 static bool bgp_aigp_nexthop_cache_changed(struct bgp_nexthop_cache *bnc);
 
+/* An evaluation or removal retires one pending cache entry. */
+void bgp_nht_complete(struct bgp_nexthop_cache *bnc)
+{
+	struct bgp *bgp = bnc->bgp;
+	afi_t afi;
+	safi_t safi;
+
+	if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_PENDING))
+		return;
+
+	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PENDING);
+	bgp->nht_pending--;
+	if (bgp->nht_pending || CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
+
+	FOREACH_AFI_SAFI_GR (afi, safi)
+		if (bgp->gr_info[afi][safi].wait_nht &&
+		    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
+			bgp_gr_check_path_select(bgp, afi, safi);
+}
+
 static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 				       struct zapi_route *nhr,
 				       bool import_check)
@@ -849,6 +870,7 @@ static void bgp_process_nexthop_update(struct bgp_nexthop_cache *bnc,
 		SET_FLAG(bnc->change_flags, BGP_NEXTHOP_METRIC_CHANGED);
 
 	evaluate_paths(bnc);
+	bgp_nht_complete(bnc);
 }
 
 static void bgp_nht_ifp_table_handle(struct bgp *bgp,
@@ -1056,10 +1078,6 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 			   &nhr->prefix, nhr->srte_color,
 			   bgp->name_pretty);
 
-	/* Zebra answers in order, so all next hops are known now */
-	if (prefix_same(match, &bgp->nht_last_sent))
-		bgp_nht_stop_gr_wait(bgp);
-
 	/*
 	 * HACK: if any BGP route is dependant on an SR-policy that doesn't
 	 * exist, zebra will never send NH updates relative to that policy. In
@@ -1097,23 +1115,32 @@ void bgp_nexthop_update(struct vrf *vrf, struct prefix *match,
 	}
 }
 
-/*
- * Cleanup nexthop registration and status information for BGP nexthops
- * pertaining to this VRF. This is invoked upon VRF deletion.
- */
-void bgp_cleanup_nexthops(struct bgp *bgp)
+static void bgp_nht_reset(struct bgp_nexthop_cache *bnc, bool vrf_down)
+{
+	/* Losing zebra does not invalidate local link-local tracking or
+	 * the last known reachability of other next hops.
+	 */
+	if (vrf_down) {
+		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
+		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
+	} else if (bnc->ifindex_ipv6_ll)
+		return;
+
+	UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
+	bgp_nht_complete(bnc);
+}
+
+void bgp_cleanup_nexthops(struct bgp *bgp, bool vrf_down)
 {
 	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++) {
 		struct bgp_nexthop_cache *bnc;
 
-		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi],
-			  bnc) {
-			/* Clear relevant flags. */
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED);
-			UNSET_FLAG(bnc->flags, BGP_NEXTHOP_EVPN_INCOMPLETE);
-		}
+		frr_each (bgp_nexthop_cache, &bgp->nexthop_cache_table[afi], bnc)
+			bgp_nht_reset(bnc, vrf_down);
+
+		frr_each (bgp_nexthop_cache, &bgp->import_check_table[afi], bnc)
+			bgp_nht_reset(bnc, vrf_down);
 	}
 }
 
@@ -1268,35 +1295,6 @@ static bool make_prefix(int afi, struct bgp_path_info *pi, struct prefix *p,
 	return true;
 }
 
-/* No answer about next hops is due any more */
-void bgp_nht_stop_gr_wait(struct bgp *bgp)
-{
-	afi_t afi;
-	safi_t safi;
-
-	bgp->nht_last_sent.family = AF_UNSPEC;
-	FOREACH_AFI_SAFI_GR (afi, safi)
-		if (bgp->gr_info[afi][safi].wait_nht &&
-		    BGP_GR_SELECT_DEFERRAL_TIMER_IS_RUNNING(bgp, afi, safi))
-			bgp_gr_check_path_select(bgp, afi, safi);
-}
-
-/*
- * One answer from zebra updates the entries of a prefix in both caches, so
- * asking again for that prefix adds nothing to wait for.
- */
-static bool bgp_nht_prefix_registered(struct bgp *bgp, const struct prefix *p)
-{
-	afi_t afi = family2afi(p->family);
-	struct bgp_nexthop_cache *nhc, *import;
-
-	nhc = bnc_find(&bgp->nexthop_cache_table[afi], (struct prefix *)p, 0, 0);
-	import = bnc_find(&bgp->import_check_table[afi], (struct prefix *)p, 0, 0);
-
-	return (nhc && CHECK_FLAG(nhc->flags, BGP_NEXTHOP_REGISTERED)) ||
-	       (import && CHECK_FLAG(import->flags, BGP_NEXTHOP_REGISTERED));
-}
-
 /**
  * sendmsg_zebra_rnh -- Format and send a nexthop register/Unregister
  *   command to Zebra.
@@ -1352,12 +1350,13 @@ static void sendmsg_zebra_rnh(struct bgp_nexthop_cache *bnc, int command)
 	}
 
 	if (command == ZEBRA_NEXTHOP_REGISTER) {
-		/*
-		 * Wait for next hops zebra has not answered yet: for one registered
-		 * again, an older update can be queued ahead of the newer answers.
+		/* A prefix may have separate next-hop and import-check entries.
+		 * Count each once, even if re-registered before the first reply.
 		 */
-		if (!bnc->last_update && !bgp_nht_prefix_registered(bnc->bgp, &bnc->prefix))
-			prefix_copy(&bnc->bgp->nht_last_sent, &bnc->prefix);
+		if (!CHECK_FLAG(bnc->flags, BGP_NEXTHOP_PENDING)) {
+			SET_FLAG(bnc->flags, BGP_NEXTHOP_PENDING);
+			bnc->bgp->nht_pending++;
+		}
 		SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	} else if (command == ZEBRA_NEXTHOP_UNREGISTER)
 		UNSET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);

@@ -873,8 +873,8 @@ struct bgp {
 	struct bgp_nexthop_cache_head nexthop_cache_table[AFI_MAX];
 	/* Nexthops of nexthop_cache_table resolved by a BGP route */
 	struct bgp_nexthop_resolved_head nexthop_cache_resolved;
-	/* Next hop zebra was asked about last, AF_UNSPEC once it has answered */
-	struct prefix nht_last_sent;
+	/* Cache entries awaiting evaluation by zebra. */
+	uint32_t nht_pending;
 
 	/* Tree for import-check */
 	struct bgp_nexthop_cache_head import_check_table[AFI_MAX];

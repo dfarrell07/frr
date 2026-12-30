@@ -123,6 +123,7 @@ void bnc_set_resolved(struct bgp_nexthop_cache *bnc, uint8_t type, const struct 
 
 void bnc_free(struct bgp_nexthop_cache *bnc)
 {
+	bgp_nht_complete(bnc);
 	bnc_set_resolved(bnc, ZEBRA_ROUTE_SYSTEM, NULL);
 	bnc_nexthop_free(bnc);
 	bgp_nexthop_cache_del(bnc->tree, bnc);

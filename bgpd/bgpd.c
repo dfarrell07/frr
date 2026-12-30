@@ -5106,7 +5106,7 @@ void bgp_instance_down(struct bgp *bgp)
 	bgp_purge_static_redist_routes(bgp);
 
 	/* Cleanup registered nexthops (flags) */
-	bgp_cleanup_nexthops(bgp);
+	bgp_cleanup_nexthops(bgp, true);
 
 	bgp_zebra_instance_deregister(bgp);
 
