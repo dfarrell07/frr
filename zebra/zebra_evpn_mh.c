@@ -826,10 +826,8 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 }
 
 /* handle VLAN->VxLAN_IF deref */
-void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
-			     struct zebra_if *vxlan_zif)
+void zebra_evpn_vl_vxl_bridge_deref(uint16_t vid, vni_t vni_id, ifindex_t bridge_ifindex)
 {
-	ifindex_t bridge_ifindex;
 	struct zebra_evpn_access_bd *acc_bd;
 	uint8_t tmp_cnt;
 
@@ -839,18 +837,6 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 	if (!vni_id)
 		return;
 
-	/*
-	 * Use the stored bridge_ifindex rather than dereferencing
-	 * brslave_info.br_if. At zebra shutdown, vrf_terminate_single() ->
-	 * if_terminate() walks the per-VRF interface tree by name and frees
-	 * interfaces one by one; if the bridge is freed before the VxLAN
-	 * interface, the back pointer becomes a dangling reference. The
-	 * bridge_ifindex field is never invalidated this way, and
-	 * zebra_evpn_acc_vl_find_index() looks up the access-bd directly by
-	 * (vid, ifindex), avoiding the heap-use-after-free in
-	 * zebra_evpn_acc_vl_find()'s br_if->ifindex deref.
-	 */
-	bridge_ifindex = vxlan_zif->brslave_info.bridge_ifindex;
 	if (bridge_ifindex == IFINDEX_INTERNAL)
 		return;
 
@@ -883,6 +869,23 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 
 	/* if there are no other references the access_bd can be freed */
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
+}
+
+void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
+			     struct zebra_if *vxlan_zif)
+{
+	/*
+	 * Use the stored bridge_ifindex rather than dereferencing
+	 * brslave_info.br_if. At zebra shutdown, vrf_terminate_single() ->
+	 * if_terminate() walks the per-VRF interface tree by name and frees
+	 * interfaces one by one; if the bridge is freed before the VxLAN
+	 * interface, the back pointer becomes a dangling reference. The
+	 * bridge_ifindex field is never invalidated this way, and
+	 * zebra_evpn_acc_vl_find_index() looks up the access-bd directly by
+	 * (vid, ifindex), avoiding the heap-use-after-free in
+	 * zebra_evpn_acc_vl_find()'s br_if->ifindex deref.
+	 */
+	zebra_evpn_vl_vxl_bridge_deref(vid, vni_id, vxlan_zif->brslave_info.bridge_ifindex);
 }
 
 /* handle BridgeIf<->AccessBD cleanup */
